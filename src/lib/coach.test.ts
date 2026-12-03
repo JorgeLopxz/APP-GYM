@@ -13,7 +13,8 @@ import {
   partialReply,
   saveAsNew,
   startProposed,
-  wantsRoutine
+  wantsRoutine,
+  isWholeReply
 } from './coach'
 
 const data: AppData = buildSeedData()
@@ -38,6 +39,13 @@ describe('respuesta a medias', () => {
       reply: 'Te propongo esto',
       suggestions: []
     })
+  })
+  it('sabe si ha llegado entera', () => {
+    expect(isWholeReply('{\n  "reply": "')).toBe(false)
+    expect(isWholeReply('')).toBe(false)
+    expect(isWholeReply('{"error":"x"}')).toBe(false)
+    expect(isWholeReply('{"reply":"Hola","suggestions":[]}')).toBe(true)
+    expect(isWholeReply('```json\n{"reply":"Hola"}\n```')).toBe(true)
   })
   it('acepta un bloque de código', () => {
     expect(parseCoachReply('```json\n{"reply":"Vale","suggestions":["A",3,""]}\n```', data)).toMatchObject({
