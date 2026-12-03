@@ -1,7 +1,7 @@
 /**
  * Cliente Web Push: habla con el worker de Cloudflare (worker/) que envía
  * las notificaciones aunque la app esté cerrada o el móvil bloqueado.
- * Los push van sin payload; el texto lo decide public/push-sw.js.
+ * El worker manda el texto cifrado en el propio push; public/push-sw.js lo pinta.
  */
 
 export const PUSH_SERVER = 'https://hierro-push.dawn-dust-950a.workers.dev'
@@ -9,7 +9,6 @@ export const PUSH_SERVER = 'https://hierro-push.dawn-dust-950a.workers.dev'
 const VAPID_PUBLIC =
   'BM0qMKlL8y_qrqmq26M3hrVHCRQo2DCSSCu_6OGZVf2Fry6h_LFKI7iVYBUR2NUNHgINDTB3KU_y-LpwCHlt9DM'
 
-const TIMER_META = 'push-meta-timer'
 
 function vapidKeyBytes(): ArrayBuffer {
   const b64 = VAPID_PUBLIC.replace(/-/g, '+').replace(/_/g, '/')
@@ -70,8 +69,8 @@ async function post(path: string, body: unknown): Promise<boolean> {
   }
 }
 
-/** Activa el push diario de la creatina. Devuelve 'ok' o un mensaje de error. */
-export async function enablePush(hour: string): Promise<string> {
+/** Activa los avisos en este dispositivo. Devuelve 'ok' o un mensaje de error. */
+export async function enablePush(hour: string, creatine: boolean): Promise<string> {
   if (!pushSupported()) {
     return 'Este navegador no soporta push. En iPhone: instala HIERRO en la pantalla de inicio (iOS 16.4+) y actívalo desde la app instalada.'
   }
@@ -91,6 +90,7 @@ export async function enablePush(hour: string): Promise<string> {
     const ok = await post('/subscribe', {
       subscription: sub.toJSON(),
       hour,
+      creatine,
       tz: Intl.DateTimeFormat().resolvedOptions().timeZone
     })
     return ok ? 'ok' : 'No se pudo registrar en el servidor. Prueba de nuevo con conexión.'
@@ -106,13 +106,14 @@ export async function disablePush(): Promise<void> {
   await sub.unsubscribe().catch(() => {})
 }
 
-/** Reenvía la hora al servidor cuando la cambias (si el push está activo). */
-export async function syncPushHour(hour: string): Promise<void> {
+/** Reenvía al servidor la hora de la creatina y si quieres que te avise. */
+export async function syncPushSettings(hour: string, creatine: boolean): Promise<void> {
   const sub = await getSubscription()
   if (!sub) return
   await post('/subscribe', {
     subscription: sub.toJSON(),
     hour,
+    creatine,
     tz: Intl.DateTimeFormat().resolvedOptions().timeZone
   })
 }
@@ -124,18 +125,36 @@ export async function markCreatineTakenOnServer(day: string): Promise<void> {
   await post('/creatine-taken', { endpoint: sub.endpoint, day })
 }
 
-/** Programa el push exacto de fin de descanso (si hay suscripción). */
-export async function schedulePushTimer(endsAt: number): Promise<void> {
-  const sub = await getSubscription()
-  if (!sub) return
-  try {
-    // marca para que el service worker sepa que el próximo push es del timer
-    const cache = await caches.open('hierro-push-meta')
-    await cache.put(TIMER_META, new Response(JSON.stringify({ endsAt })))
-  } catch {
-    // sin Cache API: el push saldrá con el texto genérico
-  }
-  await post('/timer', { subscription: sub.toJSON(), fireAt: endsAt })
+// Las órdenes del temporizador van en fila: si «cancelar» y «programar» salen a
+// la vez pueden llegar al servidor al revés y dejarte sin aviso.
+let timerQueue: Promise<void> = Promise.resolve()
+let timerScheduled = false
+
+function enqueue(job: (sub: PushSubscription) => Promise<void>): Promise<void> {
+  timerQueue = timerQueue
+    .then(async () => {
+      const sub = await getSubscription()
+      if (sub) await job(sub)
+    })
+    .catch(() => {})
+  return timerQueue
+}
+
+async function cancelOnServer(sub: PushSubscription): Promise<void> {
+  timerScheduled = false
+  await post('/timer-cancel', { endpoint: sub.endpoint })
+}
+
+/** Programa el push exacto de fin de descanso; sustituye al que hubiera. */
+export function schedulePushTimer(endsAt: number): Promise<void> {
+  return enqueue(async (sub) => {
+    if (timerScheduled) await cancelOnServer(sub)
+    timerScheduled = await post('/timer', { subscription: sub.toJSON(), fireAt: endsAt })
+  })
+}
+
+export function cancelPushTimer(): Promise<void> {
+  return enqueue(cancelOnServer)
 }
 
 /** Prueba end-to-end: el servidor envía un push REAL ahora mismo. */
@@ -159,14 +178,3 @@ export async function testServerPush(): Promise<string> {
   }
 }
 
-export async function cancelPushTimer(): Promise<void> {
-  const sub = await getSubscription()
-  if (!sub) return
-  await post('/timer-cancel', { endpoint: sub.endpoint })
-  try {
-    const cache = await caches.open('hierro-push-meta')
-    await cache.delete(TIMER_META)
-  } catch {
-    // nada
-  }
-}

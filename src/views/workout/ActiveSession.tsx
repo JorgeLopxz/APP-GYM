@@ -1,14 +1,18 @@
-import { useEffect, useMemo, useState } from 'react'
+import { useContext, useEffect, useMemo, useState } from 'react'
 import {
   ArrowDown,
   ArrowUp,
   Check,
   ChevronDown,
+  CircleDot,
   Dumbbell,
   Ellipsis,
   Info,
+  Pin,
   Plus,
+  Replace,
   Tag,
+  Timer,
   Trash2,
   Trophy
 } from 'lucide-react'
@@ -22,21 +26,27 @@ import type {
   SetTag,
   Update
 } from '../../types'
-import { brandRelevant, getRoutineItems, logLabel } from '../../lib/exercise'
+import { noteKey } from '../../types'
+import { brandRelevant, effectiveEquipment, getRoutineItems, logLabel } from '../../lib/exercise'
 import {
-  e1rm,
+  bestOf,
+  comparePR,
+  finishedSessions,
   fmtDate,
+  fmtPR,
   fmtRelative,
   fmtSet,
-  fmtWeight,
   getExercise,
+  isWorking,
   lastLog,
   lastLogAny,
   prefillSets,
   prsBefore,
-  sessionSetCount
+  sessionSetCount,
+  workingSets
 } from '../../lib/stats'
 import { uid } from '../../lib/storage'
+import { scrollToTop } from '../../lib/scroll'
 import {
   EmptyState,
   Menu,
@@ -46,9 +56,14 @@ import {
   Sheet,
   type MenuItem
 } from '../../components/ui'
+import { ChromeContext, CoachButton } from '../../components/chrome'
+import { confirmDialog, dismissToast, promptDialog, toast } from '../../components/dialogs'
+import { BodyThumb, heatOf, MuscleThumb } from '../../components/MuscleThumb'
 import { BrandPickerSheet } from './BrandPicker'
 import { ExerciseInfoSheet } from './ExerciseInfoSheet'
 import { ExercisePickerSheet } from './ExercisePicker'
+import { PlateSheet } from './PlateSheet'
+import { REST_OPTIONS } from './rest'
 
 // ---------------------------------------------------------------------------
 // Pre-relleno: 1) tu última vez con esa variante y esa marca, 2) las series
@@ -76,11 +91,9 @@ export function lastBrandFor(
   exerciseId: string,
   variant: string | undefined
 ): string | undefined {
-  const sessions = data.sessions
-    .filter((s) => s.finished)
-    .sort((a, b) => b.date.localeCompare(a.date))
-  for (const s of sessions) {
-    for (const l of s.exercises) {
+  const sessions = finishedSessions(data)
+  for (let i = sessions.length - 1; i >= 0; i--) {
+    for (const l of sessions[i].exercises) {
       if (l.exerciseId === exerciseId && (l.variant ?? '') === (variant ?? '') && l.sets.length > 0) {
         return l.brand
       }
@@ -99,6 +112,7 @@ export function startSession(data: AppData, update: Update, routine: Routine) {
         exerciseId: item.exerciseId,
         variant: item.variant,
         brand,
+        restSec: item.restSec,
         sets: prefillFor(data, item.exerciseId, item.variant, brand, item.targetSets)
       }
     })
@@ -112,7 +126,45 @@ export function startSession(data: AppData, update: Update, routine: Routine) {
     exercises
   }
   update((d) => ({ ...d, sessions: [...d.sessions, session] }))
-  window.scrollTo(0, 0)
+  scrollToTop()
+}
+
+/** Repite un entreno pasado: mismos ejercicios y las marcas de aquel día. */
+export function repeatSession(update: Update, past: Session) {
+  update((d) => ({
+    ...d,
+    sessions: [
+      ...d.sessions,
+      {
+        id: uid(),
+        date: new Date().toISOString(),
+        routineId: past.routineId,
+        routineName: past.routineName,
+        finished: false,
+        exercises: past.exercises.map((l) => ({ ...l, sets: prefillSets(l.sets) }))
+      }
+    ]
+  }))
+  scrollToTop()
+}
+
+/** Entreno sin rutina: se van añadiendo ejercicios sobre la marcha. */
+export function startFreeSession(update: Update) {
+  update((d) => ({
+    ...d,
+    sessions: [
+      ...d.sessions,
+      {
+        id: uid(),
+        date: new Date().toISOString(),
+        routineId: 'libre',
+        routineName: 'Entreno libre',
+        finished: false,
+        exercises: []
+      }
+    ]
+  }))
+  scrollToTop()
 }
 
 // ---------------------------------------------------------------------------
@@ -155,9 +207,27 @@ export function ActiveSession(props: { data: AppData; session: Session; update: 
       sessions: d.sessions.map((s) => (s.id === session.id ? fn(s) : s))
     }))
 
-  const cancel = () => {
-    if (!confirm('¿Descartar este entreno? Se perderán las series apuntadas.')) return
+  const cancel = async () => {
+    const ok = await confirmDialog({
+      title: '¿Descartar este entreno?',
+      message: 'Se perderán las series apuntadas.',
+      confirm: 'Descartar',
+      cancel: 'Seguir',
+      destructive: true
+    })
+    if (!ok) return
+    const copy = session
     update((d) => ({ ...d, sessions: d.sessions.filter((s) => s.id !== session.id) }))
+    scrollToTop()
+    toast('Entreno descartado', {
+      action: {
+        label: 'Deshacer',
+        run: () =>
+          update((d) =>
+            d.sessions.some((s) => !s.finished) ? d : { ...d, sessions: [...d.sessions, copy] }
+          )
+      }
+    })
   }
 
   const addExercise = (def: ExerciseDef) => {
@@ -190,8 +260,16 @@ export function ActiveSession(props: { data: AppData; session: Session; update: 
               ? `Las ${total} series hechas · pulsa Terminar`
               : `${done} de ${total} series hechas`
         }
+        leading={<CoachButton />}
         trailing={
-          <button type="button" className="glass-btn is-text is-tint" onClick={() => setFinishing(true)}>
+          <button
+            type="button"
+            className="glass-btn is-text is-tint"
+            onClick={() => {
+              dismissToast()
+              setFinishing(true)
+            }}
+          >
             Terminar
           </button>
         }
@@ -237,7 +315,11 @@ export function ActiveSession(props: { data: AppData; session: Session; update: 
           <Plus size={20} strokeWidth={2.6} />
           Añadir ejercicio
         </button>
-        <button type="button" className="btn btn-plain is-destructive btn-block" onClick={cancel}>
+        <button
+          type="button"
+          className="btn btn-plain is-destructive btn-block"
+          onClick={() => void cancel()}
+        >
           Descartar entreno
         </button>
       </div>
@@ -256,6 +338,7 @@ export function ActiveSession(props: { data: AppData; session: Session; update: 
           data={data}
           session={session}
           onClose={() => setFinishing(false)}
+          onNote={(note) => patchSession((s) => ({ ...s, note: note || undefined }))}
           onFinish={() => {
             patchSession((s) => {
               // si has usado los ✓, las series sin marcar eran pre-relleno
@@ -270,7 +353,7 @@ export function ActiveSession(props: { data: AppData; session: Session; update: 
               }
             })
             setFinishing(false)
-            window.scrollTo(0, 0)
+            scrollToTop()
           }}
         />
       )}
@@ -295,7 +378,13 @@ function ExerciseCard(props: {
   const { data, session, log, index, count, current, patchSession, update } = props
   const [showInfo, setShowInfo] = useState(false)
   const [pickingBrand, setPickingBrand] = useState(false)
+  const [swapping, setSwapping] = useState(false)
+  const [plates, setPlates] = useState<number | null>(null)
+  const [resting, setResting] = useState(false)
+  const { startRest } = useContext(ChromeContext)
   const def = getExercise(data, log.exerciseId)
+  const pinKey = noteKey(log.exerciseId, log.variant, log.brand)
+  const pinned = data.exerciseNotes?.[pinKey]
 
   const last = useMemo(
     () => lastLog(data, log.exerciseId, log.variant, log.brand, session.id),
@@ -344,8 +433,98 @@ function ExerciseCard(props: {
     })
 
   const remove = () => {
-    if (log.sets.some((s) => s.done) && !confirm(`¿Quitar ${def.name} de este entreno?`)) return
     patchSession((s) => ({ ...s, exercises: s.exercises.filter((_, i) => i !== index) }))
+    toast(`${def.name} quitado`, {
+      action: {
+        label: 'Deshacer',
+        run: () =>
+          patchSession((s) => ({
+            ...s,
+            exercises: [...s.exercises.slice(0, index), log, ...s.exercises.slice(index)]
+          }))
+      }
+    })
+  }
+
+  const removeSet = (si: number) => {
+    const set = log.sets[si]
+    patchLog((l) => ({ ...l, sets: l.sets.filter((_, i) => i !== si) }))
+    toast(`Serie ${si + 1} eliminada`, {
+      action: {
+        label: 'Deshacer',
+        run: () =>
+          patchLog((l) => ({ ...l, sets: [...l.sets.slice(0, si), set, ...l.sets.slice(si)] }))
+      }
+    })
+  }
+
+  /** Máquina ocupada: otro ejercicio en su sitio. Lo ya hecho se conserva. */
+  const swap = (next: ExerciseDef) => {
+    const any = lastLogAny(data, next.id)
+    const variant = any?.variant ?? next.variants[0]
+    const prefilled = prefillFor(data, next.id, variant, any?.brand)
+    const done = log.sets.filter((s) => s.done)
+    const left = Math.max(1, log.sets.length - done.length)
+    const fresh: ExerciseLog = {
+      exerciseId: next.id,
+      variant,
+      brand: any?.brand,
+      restSec: log.restSec,
+      sets:
+        prefilled.length > 0
+          ? prefilled
+          : // sin historial: las series que quedaban, con sus reps y el peso a cero
+            Array.from({ length: left }, (_, i) => ({
+              weight: 0,
+              reps: log.sets[done.length + i]?.reps ?? 10
+            }))
+    }
+    patchSession((s) => ({
+      ...s,
+      exercises: s.exercises.flatMap((l, i) =>
+        i !== index ? [l] : done.length > 0 ? [{ ...l, sets: done }, fresh] : [fresh]
+      )
+    }))
+    setSwapping(false)
+  }
+
+  const editPin = async () => {
+    const text = await promptDialog({
+      title: 'Nota fija',
+      message: `${[def.name, log.variant, log.brand].filter(Boolean).join(' · ')}. Te saldrá siempre que lo hagas.`,
+      value: pinned ?? '',
+      placeholder: 'Asiento al 4, agarre ancho…'
+    })
+    if (text === null) return
+    update((d) => {
+      const notes = { ...(d.exerciseNotes ?? {}) }
+      if (text.trim()) notes[pinKey] = text.trim()
+      else delete notes[pinKey]
+      return { ...d, exerciseNotes: notes }
+    })
+  }
+
+  const onTick = (set: SetEntry) => {
+    const left = session.exercises.reduce((n, l) => n + l.sets.filter((s) => !s.done).length, 0)
+    if (data.settings.autoRest === true && left > 1) startRest(log.restSec)
+    if (!isWorking(set)) return
+    // lo mejor de antes incluye lo que ya llevas hecho hoy en este ejercicio
+    const before = prsBefore(data, log.exerciseId, log.variant, log.brand, session.id, session.date)
+    const today = bestOf(workingSets(log.sets.filter((s) => s.done)))
+    const pr = comparePR(
+      {
+        maxWeight: Math.max(before.maxWeight, before.maxWeight > 0 || def.bodyweight ? today.maxWeight : 0),
+        maxE1rm: Math.max(before.maxE1rm, before.maxE1rm > 0 ? today.maxE1rm : 0),
+        maxReps: Math.max(before.maxReps, before.maxReps > 0 ? today.maxReps : 0)
+      },
+      bestOf([set]),
+      !!def.bodyweight
+    )
+    if (pr) {
+      toast(
+        `Récord${pr.kind === 'e1rm' ? ' de RM estimado' : ''}: ${fmtPR(pr.kind, pr.value, def.bodyweight)}`
+      )
+    }
   }
 
   const showBrand = !!log.brand || brandRelevant(def, log.variant)
@@ -366,14 +545,35 @@ function ExerciseCard(props: {
       label: 'Otra variante…',
       divider: def.variants.length > 0,
       onSelect: () => {
-        const v = prompt('Variante o nota (agarre, ángulo, material…)', log.variant ?? '')
-        if (v !== null) retarget(v.trim() || undefined, log.brand)
+        void promptDialog({
+          title: 'Otra variante',
+          message: 'Agarre, ángulo, material… Cada variante lleva su propio historial.',
+          value: log.variant ?? '',
+          placeholder: 'p. ej. Agarre neutro'
+        }).then((v) => {
+          if (v !== null) retarget(v.trim() || undefined, log.brand)
+        })
       }
     }
   ]
 
   const menuItems: MenuItem[] = [
     { label: 'Ficha y técnica', icon: <Info size={18} />, onSelect: () => setShowInfo(true) },
+    { label: 'Sustituir ejercicio', icon: <Replace size={18} />, onSelect: () => setSwapping(true) },
+    { label: pinned ? 'Editar nota fija' : 'Nota fija', icon: <Pin size={18} />, onSelect: () => void editPin() },
+    ...(data.settings.autoRest === true
+      ? [{ label: 'Descanso propio', icon: <Timer size={18} />, onSelect: () => setResting(true) }]
+      : []),
+    ...(['barra', 'multipower'].includes(effectiveEquipment(def, log.variant))
+      ? [
+          {
+            label: 'Discos por lado',
+            icon: <CircleDot size={18} />,
+            onSelect: () =>
+              setPlates((log.sets.find((s) => !s.done) ?? log.sets[0])?.weight ?? 20)
+          }
+        ]
+      : []),
     {
       label: log.brand ? 'Cambiar marca' : 'Elegir marca',
       icon: <Tag size={18} />,
@@ -399,6 +599,14 @@ function ExerciseCard(props: {
   return (
     <article className={`ex-card ${current ? 'is-current' : ''}`} aria-label={def.name}>
       <div className="ex-head">
+        <button
+          type="button"
+          className="ex-thumb"
+          onClick={() => setShowInfo(true)}
+          aria-label={`Ficha de ${def.name}`}
+        >
+          <MuscleThumb def={def} variant={log.variant} />
+        </button>
         <div className="ex-title-wrap">
           <button type="button" className="ex-title" onClick={() => setShowInfo(true)}>
             {def.name}
@@ -454,6 +662,13 @@ function ExerciseCard(props: {
         <p className="ex-last">Sin historial todavía: apunta el peso con el que empiezas.</p>
       )}
 
+      {pinned && (
+        <button type="button" className="ex-pin" onClick={() => void editPin()}>
+          <Pin size={15} strokeWidth={2.4} aria-hidden="true" />
+          <span>{pinned}</span>
+        </button>
+      )}
+
       {log.sets.length > 0 && (
         <div className="set-table">
           <div className="set-head" aria-hidden="true">
@@ -476,7 +691,8 @@ function ExerciseCard(props: {
               onChange={(updated) =>
                 patchLog((l) => ({ ...l, sets: l.sets.map((x, i) => (i === si ? updated : x)) }))
               }
-              onRemove={() => patchLog((l) => ({ ...l, sets: l.sets.filter((_, i) => i !== si) }))}
+              onDone={onTick}
+              onRemove={() => removeSet(si)}
             />
           ))}
         </div>
@@ -508,6 +724,43 @@ function ExerciseCard(props: {
           onClose={() => setPickingBrand(false)}
         />
       )}
+      {swapping && (
+        <ExercisePickerSheet
+          data={data}
+          update={update}
+          title="Sustituir"
+          similarTo={def}
+          onPick={swap}
+          onClose={() => setSwapping(false)}
+        />
+      )}
+      {plates !== null && (
+        <PlateSheet name={def.name} weight={plates} onClose={() => setPlates(null)} />
+      )}
+      {resting && (
+        <Sheet onClose={() => setResting(false)} title="Descanso entre series">
+          <Section
+            bare
+            footer="Solo para este ejercicio. Para dejarlo fijo en tu rutina, edita el día y ponlo allí."
+          >
+            <div className="chips">
+              {REST_OPTIONS.map((o) => (
+                <button
+                  key={o.value}
+                  type="button"
+                  className={`chip tabular ${String(log.restSec ?? 0) === o.value ? 'is-active' : ''}`}
+                  onClick={() => {
+                    patchLog((l) => ({ ...l, restSec: Number(o.value) || undefined }))
+                    setResting(false)
+                  }}
+                >
+                  {o.label}
+                </button>
+              ))}
+            </div>
+          </Section>
+        </Sheet>
+      )}
     </article>
   )
 }
@@ -516,7 +769,12 @@ function ExerciseCard(props: {
 // Fila de serie
 // ---------------------------------------------------------------------------
 
-const TAG_LETTER: Record<SetTag, string> = { dropset: 'D', fallo: 'F', negativas: 'N' }
+const TAG_LETTER: Record<SetTag, string> = {
+  calentamiento: 'C',
+  dropset: 'D',
+  fallo: 'F',
+  negativas: 'N'
+}
 
 function SetRow(props: {
   set: SetEntry
@@ -526,9 +784,11 @@ function SetRow(props: {
   next: boolean
   bodyweight?: boolean
   onChange: (s: SetEntry) => void
+  /** Se acaba de marcar como hecha */
+  onDone: (s: SetEntry) => void
   onRemove: () => void
 }) {
-  const { set, previous, index, next, bodyweight, onChange, onRemove } = props
+  const { set, previous, index, next, bodyweight, onChange, onDone, onRemove } = props
   const n = index + 1
 
   const setTag = (tag?: SetTag) =>
@@ -542,6 +802,11 @@ function SetRow(props: {
 
   const items: MenuItem[] = [
     { label: 'Serie normal', checked: !set.tag, onSelect: () => setTag(undefined) },
+    {
+      label: 'Calentamiento',
+      checked: set.tag === 'calentamiento',
+      onSelect: () => setTag('calentamiento')
+    },
     { label: 'Dropset', checked: set.tag === 'dropset', onSelect: () => setTag('dropset') },
     { label: 'Al fallo', checked: set.tag === 'fallo', onSelect: () => setTag('fallo') },
     { label: 'Negativas', checked: set.tag === 'negativas', onSelect: () => setTag('negativas') },
@@ -584,8 +849,10 @@ function SetRow(props: {
           aria-pressed={!!set.done}
           aria-label={`Serie ${n} hecha`}
           onClick={() => {
-            if (!set.done) navigator.vibrate?.(8)
             onChange({ ...set, done: !set.done })
+            if (set.done) return
+            navigator.vibrate?.(8)
+            onDone(set)
           }}
         >
           <Check size={20} strokeWidth={3} />
@@ -636,9 +903,11 @@ function FinishSheet(props: {
   data: AppData
   session: Session
   onClose: () => void
+  onNote: (note: string) => void
   onFinish: () => void
 }) {
-  const { data, session: rawSession, onClose, onFinish } = props
+  const { data, session: rawSession, onClose, onNote, onFinish } = props
+  const [note, setNote] = useState(rawSession.note ?? '')
 
   // lo que de verdad se guardará: si usaste los ✓, solo las series marcadas
   const usedTicks = rawSession.exercises.some((l) => l.sets.some((x) => x.done))
@@ -659,33 +928,31 @@ function FinishSheet(props: {
       const def = getExercise(data, log.exerciseId)
       if (!def || log.sets.length === 0) continue
       const before = prsBefore(data, log.exerciseId, log.variant, log.brand, session.id, session.date)
+      const pr = comparePR(before, bestOf(workingSets(log.sets)), !!def.bodyweight)
+      if (!pr) continue
       const label = logLabel(log.variant, log.brand)
-      const name = def.name + (label ? ` · ${label}` : '')
-      const maxW = Math.max(...log.sets.map((s) => s.weight))
-      const maxE = Math.max(...log.sets.map((s) => e1rm(s.weight, s.reps)))
-      const maxR = Math.max(...log.sets.map((s) => s.reps))
-      if (def.bodyweight) {
-        if (before.maxReps > 0 && maxR > before.maxReps) {
-          found.push({ name, value: `${maxR} reps`, before: `Antes: ${before.maxReps} reps` })
-        }
-      } else if (before.maxWeight > 0 && maxW > before.maxWeight) {
-        found.push({
-          name,
-          value: `${fmtWeight(maxW)} kg`,
-          before: `Antes: ${fmtWeight(before.maxWeight)} kg`
-        })
-      } else if (before.maxE1rm > 0 && maxE > before.maxE1rm + 0.01) {
-        found.push({
-          name,
-          value: `${fmtWeight(Math.round(maxE * 10) / 10)} kg`,
-          before: `RM estimado · antes ${fmtWeight(Math.round(before.maxE1rm * 10) / 10)} kg`
-        })
-      }
+      const was = fmtPR(pr.kind, pr.before, def.bodyweight)
+      found.push({
+        name: def.name + (label ? ` · ${label}` : ''),
+        value: fmtPR(pr.kind, pr.value, def.bodyweight),
+        before: pr.kind === 'e1rm' ? `RM estimado · antes ${was}` : `Antes: ${was}`
+      })
     }
     return found
   }, [data, session])
 
   const sets = sessionSetCount(session)
+  const heat = useMemo(
+    () =>
+      heatOf(
+        session.exercises.map((l) => ({
+          def: getExercise(data, l.exerciseId),
+          variant: l.variant,
+          sets: workingSets(l.sets).length
+        }))
+      ),
+    [data, session]
+  )
 
   return (
     <Sheet onClose={onClose} title="Resumen">
@@ -705,20 +972,21 @@ function FinishSheet(props: {
         <p className="finish-sub">
           {session.routineName} · {fmtDate(session.date)}
         </p>
+        {sets > 0 && <BodyThumb heat={heat} className="finish-body" />}
       </div>
 
       <div className="finish-stats">
         <div className="finish-stat">
           <span className="finish-stat-value">{sets}</span>
-          <span className="finish-stat-label">series</span>
+          <span className="finish-stat-label">{sets === 1 ? 'serie' : 'series'}</span>
         </div>
         <div className="finish-stat">
           <span className="finish-stat-value">{session.exercises.length}</span>
-          <span className="finish-stat-label">ejercicios</span>
+          <span className="finish-stat-label">{session.exercises.length === 1 ? 'ejercicio' : 'ejercicios'}</span>
         </div>
         <div className="finish-stat">
           <span className="finish-stat-value">{prs.length}</span>
-          <span className="finish-stat-label">récords</span>
+          <span className="finish-stat-label">{prs.length === 1 ? 'récord' : 'récords'}</span>
         </div>
       </div>
 
@@ -734,6 +1002,19 @@ function FinishSheet(props: {
         </Section>
       )}
 
+      <Section title="Cómo ha ido">
+        <div className="field-row">
+          <textarea
+            rows={2}
+            placeholder="Sensaciones, molestias, lo que quieras recordar…"
+            value={note}
+            onChange={(e) => setNote(e.target.value)}
+            onBlur={() => onNote(note.trim())}
+            aria-label="Nota del entreno"
+          />
+        </div>
+      </Section>
+
       {skipped > 0 && (
         <p className="section-foot">
           {skipped === 1
@@ -747,7 +1028,15 @@ function FinishSheet(props: {
       )}
 
       <div className="sheet-cta">
-        <button type="button" className="btn btn-filled btn-lg btn-block" onClick={onFinish} disabled={sets === 0}>
+        <button
+          type="button"
+          className="btn btn-filled btn-lg btn-block"
+          onClick={() => {
+            onNote(note.trim())
+            onFinish()
+          }}
+          disabled={sets === 0}
+        >
           Guardar entreno
         </button>
         <button type="button" className="btn btn-plain btn-block" onClick={onClose}>

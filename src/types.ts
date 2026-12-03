@@ -86,7 +86,7 @@ export interface ExerciseDef {
   equipment?: Equipment
 }
 
-export type SetTag = 'dropset' | 'fallo' | 'negativas'
+export type SetTag = 'dropset' | 'fallo' | 'negativas' | 'calentamiento'
 
 export interface SetEntry {
   weight: number
@@ -106,6 +106,8 @@ export interface ExerciseLog {
   /** Marca de la máquina (Technogym, Hammer Strength…). Separa el historial. */
   brand?: string
   sets: SetEntry[]
+  /** Descanso propio de este ejercicio (segundos); si falta, el general */
+  restSec?: number
 }
 
 export interface Session {
@@ -117,6 +119,8 @@ export interface Session {
   exercises: ExerciseLog[]
   finished: boolean
   durationMin?: number
+  /** Cómo fue, molestias, sensaciones… */
+  note?: string
 }
 
 export interface RoutineItem {
@@ -127,6 +131,8 @@ export interface RoutineItem {
   brand?: string
   /** Series objetivo predefinidas (peso × reps) para pre-rellenar el entreno */
   targetSets?: SetEntry[]
+  /** Descanso propio de este ejercicio (segundos) */
+  restSec?: number
 }
 
 export interface Routine {
@@ -167,6 +173,14 @@ export interface Settings {
   restSeconds: number
   /** Push diario de creatina activado en este dispositivo */
   pushEnabled?: boolean
+  /** Arrancar el descanso al marcar una serie (por defecto, no) */
+  autoRest?: boolean
+  /** El entrenador puede leer perfil e historial (por defecto, sí) */
+  coachShare?: boolean
+  /** Entrenos por semana que te propones (si falta, los días de tu rutina) */
+  weeklyGoal?: number
+  /** Última copia exportada a mano (ISO) */
+  lastExport?: string
 }
 
 export interface WeightEntry {
@@ -201,6 +215,8 @@ export interface AppData {
   sessions: Session[]
   settings: Settings
   profile: Profile
+  /** Notas fijas por ejercicio · variante · marca (altura del asiento, agarre…) */
+  exerciseNotes?: Record<string, string>
 }
 
 /** Modifica los datos de la app de forma inmutable. */
@@ -210,6 +226,11 @@ export const LEVEL_LABEL: Record<Level, string> = {
   principiante: 'Principiante',
   intermedio: 'Intermedio',
   avanzado: 'Avanzado'
+}
+
+/** Clave de la nota fija de un ejercicio con esa variante y esa marca. */
+export function noteKey(exerciseId: string, variant?: string, brand?: string): string {
+  return [exerciseId, variant ?? '', brand ?? ''].join('|')
 }
 
 /** Peso corporal actual (kg) o null si no se ha registrado. */

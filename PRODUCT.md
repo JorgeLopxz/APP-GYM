@@ -38,12 +38,13 @@ marca de máquina, porque 80 kg en una Hammer Strength no son 80 kg en una Techn
 - React 18 + TypeScript + Vite + vite-plugin-pwa, sin backend de datos: todo en localStorage,
   con migraciones de versión en `src/lib/storage.ts`. Exportar/importar copia JSON.
 - Worker de Cloudflare `hierro-push` para notificaciones push reales (creatina cada hora hasta
-  marcarla, fin de descanso) y para generar rutinas con Gemini.
+  marcarla, fin de descanso) y para el entrenador: un chat con Gemini que conoce el catálogo y,
+  si el usuario quiere, su perfil e historial, y propone rutinas que se guardan con un toque.
 - Catálogo de ejercicios con vídeo de técnica de YouTube verificado, variantes por ejercicio
   y marca de máquina opcional por ejercicio; el historial, el pre-relleno, los récords y las
   gráficas se separan por variante y por marca.
 - Preferencias fijadas por Jorge: temporizador de descanso como pestaña propia (sin auto-timer
-  por serie), sin cronómetro de duración del entreno, sin «kg movidos» ni métricas de volumen
+  por serie; existe como opción, apagada de fábrica), sin cronómetro de duración del entreno, sin «kg movidos» ni métricas de volumen
   en Progreso, confirmación antes de empezar un entreno, récords con contexto (100×6), mapa
   muscular con escala de calor en rojos (casi blanco → rojo intenso), deslizar entre secciones.
 - Límites de iOS: sin Apple Salud, sin sonido propio ni alarma persistente con la app cerrada.

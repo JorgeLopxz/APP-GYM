@@ -31,11 +31,20 @@ const csp = (): Plugin => ({
 
 export default defineConfig({
   base: '/APP-GYM/',
+  build: {
+    rollupOptions: {
+      output: {
+        // lo que casi nunca cambia, aparte: una actualización descarga menos
+        manualChunks: (id) =>
+          id.includes('node_modules') ? 'vendor' : id.includes('realbody') ? 'cuerpo' : undefined
+      }
+    }
+  },
   plugins: [
     csp(),
     react(),
     VitePWA({
-      registerType: 'autoUpdate',
+      registerType: 'prompt',
       includeAssets: ['apple-touch-icon.v2.png'],
       manifest: {
         name: 'HIERRO — Diario de gimnasio',

@@ -1,5 +1,5 @@
 import { createContext, useContext, useEffect } from 'react'
-import { User } from 'lucide-react'
+import { MessageCircle, User } from 'lucide-react'
 
 /** Lo que cualquier pantalla necesita del armazón de la app. */
 export const ChromeContext = createContext<{
@@ -7,9 +7,26 @@ export const ChromeContext = createContext<{
   name?: string
   /** Foto de perfil (data URL) */
   photo?: string
+  sexo?: 'M' | 'F'
   /** Registra la acción de «volver» para el gesto desde el borde izquierdo */
   setBack: (fn: (() => void) | null) => void
-}>({ openSettings: () => {}, setBack: () => {} })
+  /** Abre el chat del entrenador, con un primer mensaje opcional ya escrito */
+  openCoach: (open?: CoachOpen) => void
+  /** Arranca el descanso (segundos; si faltan, los que tengas puestos) */
+  startRest: (seconds?: number) => void
+}>({
+  openSettings: () => {},
+  setBack: () => {},
+  openCoach: () => {},
+  startRest: () => {}
+})
+
+export interface CoachOpen {
+  /** Rutina de la que se quiere hablar */
+  programId?: string
+  /** Texto que se envía nada más abrir */
+  send?: string
+}
 
 /** Avatar grande: foto, inicial o silueta. */
 export function Avatar(props: { name?: string; photo?: string }) {
@@ -43,6 +60,21 @@ export function AvatarButton() {
       ) : (
         <User size={19} strokeWidth={2.2} />
       )}
+    </button>
+  )
+}
+
+/** Botón del chat del entrenador en la cabecera. */
+export function CoachButton(props: CoachOpen) {
+  const { openCoach } = useContext(ChromeContext)
+  return (
+    <button
+      type="button"
+      className="glass-btn"
+      onClick={() => openCoach(props)}
+      aria-label="Hablar con el entrenador"
+    >
+      <MessageCircle size={20} strokeWidth={2.3} />
     </button>
   )
 }

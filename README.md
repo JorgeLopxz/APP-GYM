@@ -13,14 +13,17 @@ Safari y guarda todos los datos en el propio móvil.
   variantes (Hammer, Technogym, Libre, Polea, Unilateral…). Series con peso ×
   reps, dropsets, fallo y negativas. Cada entreno arranca **pre-rellenado con
   las marcas de la última sesión**: solo corriges lo que cambie y marcas ✓.
-- **Catálogo de ejercicios** (~60) agrupado por regiones, con buscador, y
+- **Entrenador**: un chat con IA que te monta rutinas a medida, revisa la tuya o te
+  prepara el entreno de hoy, y las guarda con un toque.
+- **Catálogo de ejercicios** (174) agrupado por regiones, con buscador, y
   creador de ejercicios propios con sus músculos.
 - **Vídeos de técnica**: cada ejercicio tiene un vídeo de YouTube verificado
   (o pon el tuyo favorito).
-- **Temporizador de descanso** automático al marcar una serie como hecha.
+- **Temporizador de descanso** con aviso aunque bloquees el móvil (opcional: que arranque
+  al marcar una serie).
 - **Récords personales** detectados automáticamente al terminar cada entreno.
-- **Progreso**: gráfica por ejercicio y variante — peso máximo, RM estimado
-  (fórmula de Epley), volumen y fuerza relativa a tu peso corporal.
+- **Progreso**: resumen de constancia y récords, y gráfica por ejercicio y variante — peso
+  máximo y RM estimado (fórmula de Epley).
 - **Mi cuerpo**: perfil (edad, sexo, altura), historial de peso corporal y
   estimador de calorías/proteína según objetivo (definición, recomposición,
   volumen) usando tu frecuencia real de entreno.
@@ -30,7 +33,8 @@ Safari y guarda todos los datos en el propio móvil.
 - **Creatina**: recordatorio diario con racha 🔥. Exporta un evento de
   calendario (.ics) con aviso diario — la forma fiable de tener notificación en
   iOS sin servidores.
-- **Copia de seguridad**: exporta/importa todos tus datos en JSON.
+- **Copia de seguridad**: exporta/importa todos tus datos en JSON, y copias automáticas en
+  el propio móvil.
 
 La estructura del código está documentada en
 [docs/ARQUITECTURA.md](docs/ARQUITECTURA.md).
@@ -44,8 +48,9 @@ npm run build    # compila a dist/
 npm run icons    # regenera los iconos PNG desde assets/icon.svg
 ```
 
-Stack: React 18 + TypeScript + Vite + vite-plugin-pwa. Sin backend: los datos
-viven en `localStorage` del dispositivo.
+Stack: React 18 + TypeScript + Vite + vite-plugin-pwa. Los datos viven en
+`localStorage` del dispositivo; un Worker de Cloudflare (`worker/`) lleva las
+notificaciones y el entrenador.
 
 Los cuerpos anatómicos del mapa muscular provienen de
 [react-native-body-highlighter](https://github.com/HichamELBSI/react-native-body-highlighter)

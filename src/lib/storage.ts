@@ -196,31 +196,136 @@ function migrateToV8(data: AppData): AppData {
   }
 }
 
-export function loadData(): AppData {
+/**
+ * Rellena lo que pueda faltar (copias antiguas, datos de una versión más nueva
+ * o editados a mano) para que ninguna pantalla se rompa por un campo ausente.
+ */
+export function normalize(data: AppData): AppData {
+  const seed = buildSeedData()
+  const list = <T>(v: T[] | undefined, fallback: T[]): T[] => (Array.isArray(v) ? v : fallback)
+  const settings = { ...seed.settings, ...(data.settings ?? {}) }
+  const profile = { ...seed.profile, ...(data.profile ?? {}) }
+  return {
+    ...data,
+    exercises: list(data.exercises, seed.exercises)
+      .filter((e) => !!e && typeof e.id === 'string')
+      .map((e) =>
+        Array.isArray(e.variants) && Array.isArray(e.primary) && Array.isArray(e.secondary)
+          ? e
+          : {
+              ...e,
+              variants: list(e.variants, []),
+              primary: list(e.primary, []),
+              secondary: list(e.secondary, [])
+            }
+      ),
+    routines: list(data.routines, []).map((r) =>
+      Array.isArray(r.exerciseIds)
+        ? r
+        : { ...r, exerciseIds: (r.items ?? []).map((i) => i.exerciseId) }
+    ),
+    programs: list(data.programs, []).map((p) =>
+      Array.isArray(p.dayIds) ? p : { ...p, dayIds: [] }
+    ),
+    sessions: list(data.sessions, [])
+      .filter((s) => !!s && typeof s.date === 'string')
+      .map((s) =>
+        Array.isArray(s.exercises) && s.exercises.every((l) => Array.isArray(l.sets))
+          ? s
+          : {
+              ...s,
+              exercises: list(s.exercises, []).map((l) => ({ ...l, sets: list(l.sets, []) }))
+            }
+      ),
+    settings: { ...settings, creatineTaken: list(settings.creatineTaken, []) },
+    profile: { ...profile, pesoLog: list(profile.pesoLog, []) }
+  }
+}
+
+/** Datos que no se pudieron leer: se apartan en vez de perderse. */
+const RESCUE_KEY = 'hierro-rescue-v1'
+
+export function rescuedRaw(): string | null {
   try {
-    const raw = localStorage.getItem(KEY)
-    if (raw) {
+    return localStorage.getItem(RESCUE_KEY)
+  } catch {
+    return null
+  }
+}
+
+export function clearRescued(): void {
+  try {
+    localStorage.removeItem(RESCUE_KEY)
+  } catch {
+    // nada
+  }
+}
+
+/** true = hay datos ilegibles que no se pudieron apartar: no escribir encima. */
+let locked = false
+
+export function loadData(): AppData {
+  let raw: string | null = null
+  try {
+    raw = localStorage.getItem(KEY)
+  } catch {
+    return buildSeedData() // almacenamiento bloqueado: la app vive en memoria
+  }
+  if (raw) {
+    try {
       const parsed = JSON.parse(raw) as AppData
-      if (parsed && parsed.version >= 1 && parsed.version <= CURRENT_VERSION) {
-        const migrated = migrate(parsed)
-        if (migrated !== parsed) localStorage.setItem(KEY, JSON.stringify(migrated))
-        return migrated
+      if (!parsed || typeof parsed.version !== 'number' || parsed.version < 1) {
+        throw new Error('formato desconocido')
+      }
+      // versión más nueva que esta app (caché antigua): se lee tal cual,
+      // JAMÁS se sustituye por la semilla
+      const migrated = normalize(parsed.version > CURRENT_VERSION ? parsed : migrate(parsed))
+      if (migrated.version !== parsed.version) saveData(migrated)
+      return migrated
+    } catch {
+      // ilegible: se guarda aparte para poder recuperarlo desde Ajustes
+      try {
+        localStorage.setItem(RESCUE_KEY, raw)
+      } catch {
+        // sin sitio para la copia: no se toca el original
+        locked = true
+        return buildSeedData()
       }
     }
-  } catch {
-    // datos corruptos: empezamos de cero con la semilla
   }
   const seed = buildSeedData()
-  localStorage.setItem(KEY, JSON.stringify(seed))
+  saveData(seed)
   return seed
 }
 
-export function saveData(data: AppData): void {
+/** Guarda los datos. false = el móvil no dejó (almacenamiento lleno). */
+export function saveData(data: AppData): boolean {
+  if (locked) return false
   try {
     localStorage.setItem(KEY, JSON.stringify(data))
+    return true
   } catch {
-    // almacenamiento lleno o no disponible: lo ignoramos, la app sigue en memoria
+    return false
   }
+}
+
+/** Texto de una copia → datos válidos (o error legible). */
+export function parseBackup(text: string): AppData {
+  const parsed = JSON.parse(text) as AppData
+  if (
+    !parsed ||
+    typeof parsed.version !== 'number' ||
+    parsed.version < 1 ||
+    !Array.isArray(parsed.sessions) ||
+    !Array.isArray(parsed.exercises) ||
+    !Array.isArray(parsed.routines) ||
+    typeof parsed.settings !== 'object' ||
+    parsed.settings === null
+  ) {
+    throw new Error('Archivo no válido')
+  }
+  if (parsed.version > CURRENT_VERSION) throw new Error('La copia es de una versión más nueva')
+  return normalize(migrate(parsed))
 }
 
 export function exportJSON(data: AppData): void {
@@ -237,26 +342,11 @@ export function exportJSON(data: AppData): void {
 }
 
 export function importJSON(file: File): Promise<AppData> {
-  return file.text().then((text) => {
-    const parsed = JSON.parse(text) as AppData
-    if (
-      !parsed ||
-      typeof parsed.version !== 'number' ||
-      parsed.version < 1 ||
-      parsed.version > CURRENT_VERSION ||
-      !Array.isArray(parsed.sessions) ||
-      !Array.isArray(parsed.exercises) ||
-      !Array.isArray(parsed.routines) ||
-      typeof parsed.settings !== 'object' ||
-      parsed.settings === null
-    ) {
-      throw new Error('Archivo no válido')
-    }
-    return migrate(parsed)
-  })
+  return file.text().then(parseBackup)
 }
 
 export function resetData(): AppData {
+  locked = false
   localStorage.removeItem(KEY)
   localStorage.removeItem(TIMER_KEY)
   return loadData()
@@ -281,6 +371,8 @@ export interface TimerState {
   endsAt: number | null
   /** segundos restantes si está en pausa */
   pausedRemaining: number | null
+  /** duración del descanso en curso si no es la elegida (la de un ejercicio) */
+  total?: number
 }
 
 const TIMER_KEY = 'hierro-timer-v1'

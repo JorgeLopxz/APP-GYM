@@ -7,7 +7,7 @@ Mapa del repositorio: qué hace cada archivo y dónde tocar para cambiar cada co
 HIERRO es una **PWA local-first**: todo corre en el navegador y los datos viven
 en el `localStorage` del dispositivo. No hay base de datos externa ni cuentas.
 El único servidor es un Worker de Cloudflare (`worker/`) para las notificaciones
-push y el asistente de rutinas con IA. El flujo es:
+push y el entrenador con IA. El flujo es:
 
 ```
    src/data/  ──seed──▶  localStorage  ◀──lee/escribe──  src/App.tsx (estado)
@@ -26,21 +26,31 @@ push y el asistente de rutinas con IA. El flujo es:
 | `src/data/catalog.ts` | Catálogo general (174 ejercicios en total con los de `seed.ts`), vídeos cortos verificados (`CATALOG_VIDEOS`, `LEGACY_VIDEOS`), variantes por ejercicio (`VARIANTS_OVERRIDE`), variantes que cambian el músculo principal (`VARIANT_MUSCLES`, p. ej. aperturas inclinadas → pecho superior) y **regiones** (Pecho, Espalda…). |
 | `src/data/specs.ts` | **Ficha técnica** de cada ejercicio del catálogo: material, compuesto/aislamiento, nivel, unilateral y tres claves de técnica. Se lee por id en tiempo real: corregir una ficha no necesita migración. |
 | `src/data/brands.ts` | **Marcas de máquinas** (Technogym, Hammer Strength, Panatta, gym80…) solo como texto, con alias para reconocer texto libre antiguo. |
-| `src/lib/storage.ts` | Carga/guardado en `localStorage`, **migraciones de versión**, export/import JSON, estado del temporizador. |
-| `src/lib/stats.ts` | Toda la matemática: RM estimado (Epley), récords, «última vez» por variante **y marca**, qué toca hoy (`nextUp`), series por músculo y semana. |
+| `src/lib/storage.ts` | Carga/guardado en `localStorage`, **migraciones de versión**, export/import JSON, estado del temporizador. Si los datos guardados no se entienden, los aparta (se pueden descargar desde Ajustes) en vez de pisarlos. |
+| `src/lib/backup.ts` | Copias automáticas en IndexedDB (al abrir y al terminar un entreno; se guardan varios días). |
+| `src/lib/viewport.ts` · `scroll.ts` | Alto real de la pantalla y teclado abierto (`html.kb-open`), y el contenedor que hace scroll (`#scroller`). **El documento no se desplaza nunca**: por eso la barra de pestañas no se mueve. |
+| `src/lib/update.ts` | Service worker: avisa de «Nueva versión lista» y no recarga hasta que lo pides. |
+| `src/lib/plates.ts` | Discos por lado de la barra. |
+| `src/lib/stats.ts` | Toda la matemática: RM estimado (Epley), récords, «última vez» por variante **y marca**, series por músculo y semana, racha y objetivo semanal, cronología de récords (`prEvents`). Los calentamientos no cuentan. |
 | `src/lib/exercise.ts` | Helpers de ejercicio: ficha efectiva, material según la variante, si procede preguntar la marca, búsqueda sin acentos, agrupado por región. |
 | `src/lib/nutrition.ts` | Estimador de calorías (Mifflin-St Jeor) y proteína según objetivo. |
-| `src/lib/generator.ts` · `src/lib/ai.ts` | Generador de rutinas integrado (sin conexión) y cliente del asistente con Gemini. |
+| `src/lib/coach.ts` · `coachChat.ts` | **Entrenador**: qué se le cuenta al modelo (catálogo y, si lo permites, perfil e historial), lectura de la respuesta mientras llega, limpieza de las propuestas (solo ejercicios del catálogo) y cómo se aplican. `coachChat` es la conversación, fuera de React para que siga aunque cierres la hoja. |
+| `src/lib/generator.ts` · `src/lib/ai.ts` | Generador de rutinas integrado (sin conexión) y cliente del endpoint antiguo, que sirve de respaldo si el Worker no tiene `/coach`. |
 | `src/lib/push.ts` · `notify.ts` · `ics.ts` | Notificaciones push reales, pitido del descanso y evento de calendario. |
 | `src/views/WorkoutView.tsx` | Pestaña **Entreno**: hoy (creatina y rutinas semanales; sin recomendar día, lo elige el usuario) → días de la rutina → sesión activa. |
-| `src/views/workout/` | Piezas de Entreno: `ActiveSession` (sesión, tarjeta de ejercicio, series, resumen y récords), `Editors` (día y rutina semanal, reordenar arrastrando), `ExercisePicker` (catálogo con filtros), `ExerciseInfoSheet` (vídeo, ficha y claves), `BrandPicker`, `ExerciseCreator`, `AssistantSheet`. |
+| `src/views/workout/` | Piezas de Entreno: `ActiveSession` (sesión, tarjeta de ejercicio, series, resumen y récords), `Editors` (día y rutina semanal, reordenar arrastrando), `ExercisePicker` (catálogo con filtros), `ExerciseInfoSheet` (vídeo, ficha y claves), `PlateSheet` (discos por lado), `BrandPicker`, `ExerciseCreator`, `AssistantSheet` (asistente sin conexión). |
+| `src/views/coach/` | Chat del entrenador: `CoachSheet` (conversación) y `ProposalCard` (rutina propuesta: guardar, actualizar la tuya, empezar o añadir al entreno). |
 | `src/views/TimerView.tsx` | Pestaña **Descanso** (estilo Reloj de iOS) y el accesorio flotante sobre la barra de pestañas. |
-| `src/views/ProgressView.tsx` | Pestaña **Progreso**: gráficas por ejercicio filtrables por variante y marca, y «Mi cuerpo» (peso + calorías). |
+| `src/views/ProgressView.tsx` | Pestaña **Progreso**: resumen (`ProgressOverview`: constancia, series por semana y récords), gráficas por ejercicio filtrables por variante y marca, y «Mi cuerpo» (peso + calorías). |
 | `src/views/MusclesView.tsx` | Pestaña **Músculos**: mapa corporal semanal + puntos débiles. |
 | `src/views/HistoryView.tsx` | Pestaña **Historial**: calendario mensual y sesiones por meses. |
 | `src/views/SettingsView.tsx` | **Ajustes** (hoja que se abre desde el avatar) y hoja de perfil. |
 | `src/components/ui.tsx` | Kit de interfaz estilo iOS: `Sheet` (se cierra arrastrando), `PageHeader` (título grande que se pliega), `Section`/`Row` (listas agrupadas), `Segmented`, `Switch`, `Menu`, `PopupSelect`, `SearchField`, `NumberField`, `LineChart` (se lee arrastrando el dedo), `EmptyState`. |
 | `src/components/chrome.tsx` | Contexto del armazón: avatar que abre Ajustes y gesto de «volver» desde el borde. |
+| `src/components/MuscleThumb.tsx` | Miniaturas del mapa muscular para listas. Se pintan una vez en canvas y se reutilizan como imagen. |
+| `src/components/charts.tsx` | Barras por semana y mapa de actividad. |
+| `src/components/dialogs.tsx` | Alertas y avisos breves propios (`confirmDialog`, `promptDialog`, `toast`): no se usa `confirm()` ni `alert()`. |
+| `src/components/ErrorBoundary.tsx` | Si algo revienta: recargar o descargar tus datos, nunca pantalla en blanco. |
 | `src/components/BodyMap.tsx` | El cuerpo SVG (frente/espalda) y la escala de calor en rojos. |
 | `src/App.tsx` | Estado global, 5 pestañas, deslizar entre secciones, persistencia automática, pitido del descanso. |
 | `src/index.css` | Toda la estética: tokens claro/oscuro en `:root`, cromo de vidrio, listas agrupadas, hojas, y cada pantalla. |
@@ -80,8 +90,12 @@ los que falten.
 
 ## Seguridad
 
-- Los datos de entreno no salen del dispositivo; el Worker solo guarda la
-  suscripción push y la hora del recordatorio.
+- El Worker solo guarda la suscripción push y la hora del recordatorio. Al hablar con
+  el entrenador, el mensaje pasa por el Worker hasta Gemini; con «Contar con mis datos»
+  activado va además un resumen del perfil (sin foto), rutinas y últimos entrenos. No se
+  guarda en el Worker.
+- El Worker solo atiende a la app (cabecera `Origin`), limita el tamaño y las peticiones de
+  IA por IP, y solo envía push a los servidores de Apple, Google, Mozilla y Microsoft.
 - CSP (Content-Security-Policy) inyectada en producción: solo se ejecuta código
   del propio dominio y solo se permite el iframe de `youtube-nocookie.com`.
 - Lo único sensible es el dispositivo en sí: haz copias desde Ajustes.
@@ -90,7 +104,9 @@ los que falten.
 
 ```bash
 npm run dev      # desarrollo local
+npm test         # pruebas de la lógica (vitest)
 npm run build    # typecheck + build a dist/
 npm run icons    # regenerar iconos PNG
-git push         # ⇒ despliega solo a GitHub Pages
+git push         # ⇒ despliega solo a GitHub Pages (antes pasa las pruebas)
+cd worker && npx wrangler deploy   # despliega el Worker (aparte, hace falta wrangler login)
 ```
