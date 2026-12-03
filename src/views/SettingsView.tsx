@@ -39,7 +39,7 @@ import { alertDialog, confirmDialog, toast } from '../components/dialogs'
 import { PhotoCropSheet } from '../components/PhotoCropSheet'
 
 /** Versión visible de la app. Súbela en cada release. */
-export const APP_VERSION = 'v0.28.1'
+export const APP_VERSION = 'v0.28.2'
 
 // ---------------------------------------------------------------------------
 // Perfil corporal: la app pide tus métricas para afinar los cálculos

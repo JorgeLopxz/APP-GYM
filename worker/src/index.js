@@ -407,15 +407,29 @@ function coachTurns(messages) {
 }
 
 /** Modelos gratuitos, por orden de preferencia: si uno está saturado, el siguiente. */
-const COACH_MODELS = ['gemini-2.5-flash', 'gemini-flash-latest', 'gemini-flash-lite-latest']
+const COACH_MODELS = ['gemini-2.5-flash', 'gemini-flash-lite-latest', 'gemini-flash-latest']
 
-function askGemini(env, key, model, payload) {
+/** Saturado, a veces ni contesta ni da error: se espera esto y se prueba el siguiente. */
+const MODEL_WAIT_MS = 10_000
+
+async function askGemini(env, key, model, payload) {
   const base = env.GEMINI_BASE || 'https://generativelanguage.googleapis.com'
-  return fetch(`${base}/v1beta/models/${model}:streamGenerateContent?alt=sse`, {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json', 'x-goog-api-key': key },
-    body: JSON.stringify(payload)
-  })
+  // solo limita hasta que empieza a responder, no lo que dure la respuesta
+  const giveUp = new AbortController()
+  const timer = setTimeout(() => giveUp.abort(), MODEL_WAIT_MS)
+  try {
+    return await fetch(`${base}/v1beta/models/${model}:streamGenerateContent?alt=sse`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', 'x-goog-api-key': key },
+      signal: giveUp.signal,
+      body: JSON.stringify(payload)
+    })
+  } catch (e) {
+    if (giveUp.signal.aborted) return new Response(null, { status: 504 })
+    throw e
+  } finally {
+    clearTimeout(timer)
+  }
 }
 
 /** SSE de Gemini → solo el texto que va generando. */
