@@ -48,7 +48,9 @@ const KEY = 'hierro-chat-v1'
 const KEEP = 40
 /** Mensajes anteriores que se mandan de contexto */
 const HISTORY = 16
-const TIMEOUT = 60000
+const TIMEOUT = 75000
+/** Sin que llegue nada en este tiempo, la respuesta se da por cortada */
+const STALL = 12000
 /** Pausas antes de cada reintento: Google se satura a ratos y suele ser breve */
 const RETRY_AFTER = [900, 2500]
 
@@ -127,7 +129,16 @@ async function readStream(res: Response, onText: (raw: string) => void): Promise
   const decoder = new TextDecoder()
   let raw = ''
   for (;;) {
-    const { done, value } = await reader.read()
+    let timer: ReturnType<typeof setTimeout> | undefined
+    const stalled = new Promise<null>((resolve) => {
+      timer = setTimeout(() => resolve(null), STALL)
+    })
+    const next = await Promise.race([reader.read(), stalled]).finally(() => clearTimeout(timer))
+    if (!next) {
+      void reader.cancel().catch(() => {})
+      break
+    }
+    const { done, value } = next
     if (done) break
     raw += decoder.decode(value, { stream: true })
     onText(raw)
