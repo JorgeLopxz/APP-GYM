@@ -10,8 +10,10 @@ import {
   fmtWeight,
   getExercise,
   loggedDimensions,
-  todayKey
+  todayKey,
+  type PREvent
 } from '../lib/stats'
+import { scrollToTop } from '../lib/scroll'
 import { estimateCalories, OBJETIVO_LABEL } from '../lib/nutrition'
 import {
   EmptyState,
@@ -24,10 +26,13 @@ import {
   Segmented
 } from '../components/ui'
 import { AvatarButton } from '../components/chrome'
+import { MuscleThumb } from '../components/MuscleThumb'
+import { ProgressOverview } from './ProgressOverview'
 import { ProfileSheet } from './SettingsView'
 
 export function ProgressView({ data, update }: { data: AppData; update: Update }) {
-  const [mode, setMode] = useState<'ejercicios' | 'cuerpo'>('ejercicios')
+  const [mode, setMode] = useState<'resumen' | 'ejercicios' | 'cuerpo'>('resumen')
+  const [focus, setFocus] = useState<Focus | undefined>()
 
   return (
     <div className="view is-wide">
@@ -37,11 +42,23 @@ export function ProgressView({ data, update }: { data: AppData; update: Update }
         value={mode}
         onChange={setMode}
         options={[
+          { value: 'resumen', label: 'Resumen' },
           { value: 'ejercicios', label: 'Ejercicios' },
           { value: 'cuerpo', label: 'Mi cuerpo' }
         ]}
       />
-      {mode === 'ejercicios' ? <ExerciseProgress data={data} /> : <BodyProgress data={data} update={update} />}
+      {mode === 'resumen' && (
+        <ProgressOverview
+          data={data}
+          onOpen={(e) => {
+            setFocus(e)
+            setMode('ejercicios')
+            scrollToTop()
+          }}
+        />
+      )}
+      {mode === 'ejercicios' && <ExerciseProgress data={data} focus={focus} />}
+      {mode === 'cuerpo' && <BodyProgress data={data} update={update} />}
     </div>
   )
 }
@@ -49,6 +66,8 @@ export function ProgressView({ data, update }: { data: AppData; update: Update }
 // ---------------------------------------------------------------------------
 // Progreso por ejercicio, filtrable por variante y por marca
 // ---------------------------------------------------------------------------
+
+type Focus = Pick<PREvent, 'exerciseId' | 'variant' | 'brand'>
 
 type Metric = 'maxWeight' | 'maxE1rm' | 'maxReps'
 
@@ -67,7 +86,7 @@ const METRIC_UNIT: Record<Metric, string> = {
 const ALL = '__all__'
 const NONE = '__none__'
 
-function ExerciseProgress({ data }: { data: AppData }) {
+function ExerciseProgress({ data, focus }: { data: AppData; focus?: Focus }) {
   // ejercicios con registros, del más reciente al más antiguo
   const trained = useMemo(() => {
     const order: string[] = []
@@ -87,9 +106,11 @@ function ExerciseProgress({ data }: { data: AppData }) {
     const brands = brandsForExercise(data, id)
     return brands.length >= 2 ? brands[0] : ALL
   }
-  const [exerciseId, setExerciseId] = useState<string>(trained[0]?.id ?? '')
-  const [variant, setVariant] = useState<string>(ALL)
-  const [brand, setBrand] = useState<string>(() => defaultBrand(trained[0]?.id))
+  const [exerciseId, setExerciseId] = useState<string>(focus?.exerciseId ?? trained[0]?.id ?? '')
+  const [variant, setVariant] = useState<string>(focus?.variant ?? ALL)
+  const [brand, setBrand] = useState<string>(() =>
+    focus ? (focus.brand ?? ALL) : defaultBrand(trained[0]?.id)
+  )
   const [metric, setMetric] = useState<Metric>('maxWeight')
 
   const def = trained.find((e) => e.id === exerciseId) ?? trained[0]
@@ -142,17 +163,20 @@ function ExerciseProgress({ data }: { data: AppData }) {
   return (
     <div className="split">
       <div className="stack is-sticky">
-        <PopupSelect
-          className="is-large"
-          ariaLabel="Ejercicio"
-          value={def.id}
-          options={trained.map((e) => ({ value: e.id, label: e.name }))}
-          onChange={(v) => {
-            setExerciseId(v)
-            setVariant(ALL)
-            setBrand(defaultBrand(v))
-          }}
-        />
+        <div className="picker-row">
+          <MuscleThumb def={def} variant={variantValue} />
+          <PopupSelect
+            className="is-large"
+            ariaLabel="Ejercicio"
+            value={def.id}
+            options={trained.map((e) => ({ value: e.id, label: e.name }))}
+            onChange={(v) => {
+              setExerciseId(v)
+              setVariant(ALL)
+              setBrand(defaultBrand(v))
+            }}
+          />
+        </div>
         {(dims.variants.length > 1 || dims.brands.length > 0) && (
           <div className="filter-bar">
             {dims.variants.length > 1 && (

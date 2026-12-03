@@ -13,13 +13,15 @@ interface BodyPart {
   paths: string[]
 }
 
-interface BodyVariant {
+export interface BodyVariant {
   front: BodyPart[]
   back: BodyPart[]
   outline: { front: string; back: string }
 }
 
-const BODIES = body as { male: BodyVariant; female: BodyVariant }
+const data = body as { male: BodyVariant; female: BodyVariant }
+
+export const BODIES = { M: data.male, F: data.female }
 
 /** Región visual (vista:slug) → músculos detallados de la app. */
 export const REGION_MUSCLES: Record<string, MuscleId[]> = {
@@ -107,7 +109,7 @@ export function BodyMap(props: {
   sexo?: 'M' | 'F'
 }) {
   const { heat, selected, onSelect, sexo } = props
-  const variant = sexo === 'F' ? BODIES.female : BODIES.male
+  const variant = sexo === 'F' ? BODIES.F : BODIES.M
 
   const regionIntensity = (key: string): number => {
     const muscles = REGION_MUSCLES[key]
@@ -120,9 +122,9 @@ export function BodyMap(props: {
       const key = `${view}:${part.slug}`
       const isMuscle = key in REGION_MUSCLES
       const fill = isMuscle ? heatColor(regionIntensity(key)) : '#cfcfd8'
-      return part.paths.map((d, i) => (
+      const shapes = part.paths.map((d, i) => (
         <path
-          key={`${key}-${i}`}
+          key={i}
           d={d}
           fill={fill}
           className={
@@ -130,22 +132,38 @@ export function BodyMap(props: {
               ? `body-muscle ${selected === key ? 'selected' : ''}`
               : 'body-neutral'
           }
-          onClick={
-            isMuscle
-              ? (e) => {
-                  e.stopPropagation()
-                  onSelect(selected === key ? null : key)
-                }
-              : undefined
-          }
         />
       ))
+      if (!isMuscle) return <g key={key}>{shapes}</g>
+      const toggle = () => onSelect(selected === key ? null : key)
+      return (
+        <g
+          key={key}
+          role="button"
+          tabIndex={0}
+          aria-pressed={selected === key}
+          aria-label={`${REGION_NAMES[part.slug] ?? part.slug}, ${view === 'front' ? 'frente' : 'espalda'}`}
+          onClick={(e) => {
+            e.stopPropagation()
+            toggle()
+          }}
+          onKeyDown={(e) => {
+            if (e.key !== 'Enter' && e.key !== ' ') return
+            e.preventDefault()
+            toggle()
+          }}
+        >
+          {shapes}
+        </g>
+      )
     })
 
   return (
     <svg
       viewBox="0 0 1448 1520"
       className="bodymap"
+      role="group"
+      aria-label="Mapa muscular"
       onClick={() => onSelect(null)}
     >
       {renderParts(variant.front, 'front')}

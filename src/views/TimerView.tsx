@@ -1,10 +1,10 @@
 import { useEffect, useState } from 'react'
 import { Pause, Play, X } from 'lucide-react'
-import type { Update } from '../types'
+import type { AppData, Update } from '../types'
 import type { TimerState } from '../lib/storage'
 import { unlockAudio } from '../lib/notify'
 import { cancelPushTimer, schedulePushTimer } from '../lib/push'
-import { PageHeader, Section } from '../components/ui'
+import { PageHeader, Row, Section, Switch } from '../components/ui'
 import { AvatarButton } from '../components/chrome'
 
 type SetTimer = (t: TimerState) => void
@@ -46,7 +46,12 @@ function useRestTimer(timer: TimerState, setTimer: SetTimer, update: Update) {
     unlockAudio() // iOS solo deja sonar audio desbloqueado en un gesto
     const seconds = timer.pausedRemaining ?? timer.duration
     const endsAt = Date.now() + seconds * 1000
-    setTimer({ ...timer, endsAt, pausedRemaining: null })
+    setTimer({
+      ...timer,
+      endsAt,
+      pausedRemaining: null,
+      total: timer.pausedRemaining !== null ? timer.total : undefined
+    })
     // push exacto de fin de descanso si este dispositivo está suscrito
     void schedulePushTimer(endsAt)
   }
@@ -78,18 +83,24 @@ function useRestTimer(timer: TimerState, setTimer: SetTimer, update: Update) {
     } else if (timer.endsAt !== null) {
       const endsAt = Math.max(Date.now() + 1000, timer.endsAt + delta * 1000)
       setTimer({ ...timer, endsAt })
-      void Promise.resolve(cancelPushTimer()).then(() => schedulePushTimer(endsAt))
+      void schedulePushTimer(endsAt)
     }
   }
 
-  const base = paused || running ? Math.max(timer.duration, remaining) : timer.duration
+  const full = timer.total ?? timer.duration
+  const base = paused || running ? Math.max(full, remaining) : full
   const progress = idle ? 1 : Math.max(0, Math.min(1, remaining / base))
 
-  return { remaining, paused, running, finished, idle, progress, start, pause, reset, setDuration, nudge }
+  return { full, remaining, paused, running, finished, idle, progress, start, pause, reset, setDuration, nudge }
 }
 
-export function TimerView(props: { update: Update; timer: TimerState; setTimer: SetTimer }) {
-  const { update, timer, setTimer } = props
+export function TimerView(props: {
+  data: AppData
+  update: Update
+  timer: TimerState
+  setTimer: SetTimer
+}) {
+  const { data, update, timer, setTimer } = props
   const t = useRestTimer(timer, setTimer, update)
   const R = 92
   const C = 2 * Math.PI * R
@@ -99,7 +110,7 @@ export function TimerView(props: { update: Update; timer: TimerState; setTimer: 
     : t.paused
       ? 'En pausa'
       : t.running
-        ? `de ${fmtClock(timer.duration)}`
+        ? `de ${fmtClock(t.full)}`
         : 'Listo para empezar'
 
   return (
@@ -173,6 +184,21 @@ export function TimerView(props: { update: Update; timer: TimerState; setTimer: 
           </button>
         </div>
       </Section>
+
+      <Section footer="Puedes poner un descanso distinto a cada ejercicio desde su menú durante el entreno.">
+        <Row
+          title="Empezar al marcar una serie"
+          accessory={
+            <Switch
+              checked={data.settings.autoRest === true}
+              onChange={(autoRest) =>
+                update((d) => ({ ...d, settings: { ...d.settings, autoRest } }))
+              }
+              label="Empezar el descanso al marcar una serie"
+            />
+          }
+        />
+      </Section>
     </div>
   )
 }
@@ -214,6 +240,16 @@ export function TimerAccessory(props: {
             </span>
           </span>
         </button>
+        {t.running && (
+          <button
+            type="button"
+            className="accessory-btn is-text"
+            onClick={() => t.nudge(15)}
+            aria-label="Añadir 15 segundos"
+          >
+            +15
+          </button>
+        )}
         {!t.finished &&
           (t.running ? (
             <button type="button" className="accessory-btn" onClick={t.pause} aria-label="Pausar descanso">

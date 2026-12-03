@@ -1,6 +1,7 @@
 import {
   useCallback,
   useEffect,
+  useLayoutEffect,
   useMemo,
   useRef,
   useState,
@@ -19,21 +20,26 @@ import type { AppData, Update } from './types'
 import {
   loadData,
   loadTimer,
+  rescuedRaw,
   requestPersistence,
   saveData,
   saveTimer,
   type TimerState
 } from './lib/storage'
-import { todayKey } from './lib/stats'
-import { notifyTimerDone, timerBeep, updateCreatineBadge } from './lib/notify'
-import { markCreatineTakenOnServer } from './lib/push'
-import { ChromeContext } from './components/chrome'
+import { backupNow } from './lib/backup'
+import { finishedSessions, todayKey } from './lib/stats'
+import { notifyTimerDone, timerBeep, unlockAudio, updateCreatineBadge } from './lib/notify'
+import { cancelPushTimer, markCreatineTakenOnServer, schedulePushTimer, syncPushSettings } from './lib/push'
+import { scroller, scrollPos, scrollToTop } from './lib/scroll'
+import { ChromeContext, type CoachOpen } from './components/chrome'
+import { DialogHost, toast } from './components/dialogs'
 import { WorkoutView } from './views/WorkoutView'
 import { ProgressView } from './views/ProgressView'
 import { MusclesView } from './views/MusclesView'
 import { HistoryView } from './views/HistoryView'
 import { TimerAccessory, TimerView } from './views/TimerView'
 import { ProfileSheet, SettingsSheet } from './views/SettingsView'
+import { CoachSheet } from './views/coach/CoachSheet'
 
 type Tab = 'entreno' | 'timer' | 'progreso' | 'musculos' | 'historial'
 
@@ -49,26 +55,76 @@ const TABS: { id: Tab; label: string; Icon: LucideIcon }[] = [
 const NO_SWIPE =
   'input, textarea, select, iframe, .sheet-root, .menu-layer, .chart-svg, .chip-scroll, .edit-grip, .timer-dial, [data-no-drag]'
 
+const SAVE_DELAY = 150
+
+/**
+ * Guarda los cambios con un pequeño retardo (escribir en un campo no debe
+ * serializarlo todo en cada tecla) y siempre al salir de la app.
+ */
+function useAutosave(data: AppData) {
+  const latest = useRef(data)
+  latest.current = data
+  const saved = useRef<AppData | null>(null)
+  const warned = useRef(false)
+
+  const flush = useCallback(() => {
+    if (saved.current === latest.current) return
+    if (saveData(latest.current)) {
+      saved.current = latest.current
+      warned.current = false
+    } else if (!warned.current) {
+      warned.current = true
+      toast('No se ha podido guardar: exporta una copia en Ajustes', { tone: 'warn', ms: 8000 })
+    }
+  }, [])
+
+  useEffect(() => {
+    const id = window.setTimeout(flush, SAVE_DELAY)
+    return () => clearTimeout(id)
+  }, [data, flush])
+
+  useEffect(() => {
+    const onHide = () => {
+      if (document.visibilityState === 'hidden') flush()
+    }
+    window.addEventListener('pagehide', flush)
+    document.addEventListener('visibilitychange', onHide)
+    return () => {
+      window.removeEventListener('pagehide', flush)
+      document.removeEventListener('visibilitychange', onHide)
+    }
+  }, [flush])
+}
+
 export default function App() {
   const [data, setData] = useState<AppData>(() => loadData())
   const [tab, setTab] = useState<Tab>('entreno')
   const [dir, setDir] = useState<0 | 1 | -1>(0)
   const [rootKey, setRootKey] = useState(0)
-  const [timer, setTimer] = useState<TimerState>(() =>
-    loadTimer(loadData().settings.restSeconds)
-  )
+  const [timer, setTimer] = useState<TimerState>(() => loadTimer(data.settings.restSeconds))
   // primera vez: la app te pide tus métricas (edad, sexo, altura, peso)
-  const [askProfile, setAskProfile] = useState(() => !loadData().profile.prompted)
+  const [askProfile, setAskProfile] = useState(() => !data.profile.prompted)
   const [settingsOpen, setSettingsOpen] = useState(false)
+  const [coach, setCoach] = useState<CoachOpen | null>(null)
+  // rutina abierta: vive aquí para no perderse al cambiar de pestaña
+  const [programId, setProgramId] = useState<string | null>(null)
   const backRef = useRef<(() => void) | null>(null)
 
   useEffect(() => {
     requestPersistence()
+    if (rescuedRaw()) {
+      toast('No se pudieron leer tus datos: hay una copia en Ajustes', { tone: 'warn', ms: 9000 })
+    }
   }, [])
 
+  useAutosave(data)
+
+  // copia automática: una al abrir y otra al terminar cada entreno
+  const finishedCount = finishedSessions(data).length
   useEffect(() => {
-    saveData(data)
-  }, [data])
+    if (finishedCount > 0) void backupNow(data)
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [finishedCount])
 
   useEffect(() => {
     saveTimer(timer)
@@ -105,36 +161,82 @@ export default function App() {
     return () => document.removeEventListener('visibilitychange', refresh)
   }, [data.settings.creatineEnabled, data.settings.creatineTaken])
 
-  // al marcar la creatina de hoy, dile al servidor que pare de insistir
+  // al marcar la creatina de hoy, dile al servidor que pare de insistir (y si la
+  // desmarcas, que vuelva a avisar)
   const lastTakenSync = useRef<string>('')
   useEffect(() => {
     if (!data.settings.pushEnabled) return
     const today = todayKey()
-    if (data.settings.creatineTaken.includes(today) && lastTakenSync.current !== today) {
-      lastTakenSync.current = today
-      void markCreatineTakenOnServer(today)
-    }
+    const day = data.settings.creatineTaken.includes(today) ? today : ''
+    if (lastTakenSync.current === day) return
+    lastTakenSync.current = day
+    void markCreatineTakenOnServer(day)
   }, [data.settings.pushEnabled, data.settings.creatineTaken])
 
+  // hora de la creatina y si quieres el aviso: el servidor debe saberlo
+  const pushPrefs = `${data.settings.creatineHour}|${data.settings.creatineEnabled}`
+  const lastPrefs = useRef(pushPrefs)
+  useEffect(() => {
+    if (!data.settings.pushEnabled || lastPrefs.current === pushPrefs) return
+    const id = window.setTimeout(() => {
+      lastPrefs.current = pushPrefs
+      void syncPushSettings(data.settings.creatineHour, data.settings.creatineEnabled)
+    }, 800)
+    return () => clearTimeout(id)
+  }, [pushPrefs, data.settings.pushEnabled, data.settings.creatineHour, data.settings.creatineEnabled])
+
   const update: Update = useCallback((fn) => setData(fn), [])
+
+  // descanso al marcar una serie (o desde cualquier pantalla)
+  const duration = useRef(timer.duration)
+  duration.current = timer.duration
+  const startRest = useCallback((seconds?: number) => {
+    unlockAudio() // iOS solo deja sonar audio desbloqueado en un gesto
+    const total = seconds ?? duration.current
+    const endsAt = Date.now() + total * 1000
+    setTimer((t) => ({ ...t, endsAt, pausedRemaining: null, total }))
+    void schedulePushTimer(endsAt)
+  }, [])
+
+  // al terminar o descartar el entreno ya no hay nada que descansar
+  const training = data.sessions.some((s) => !s.finished)
+  const wasTraining = useRef(training)
+  useEffect(() => {
+    if (wasTraining.current && !training) {
+      setTimer((t) => ({ duration: t.duration, endsAt: null, pausedRemaining: null }))
+      void cancelPushTimer()
+    }
+    wasTraining.current = training
+  }, [training])
+
+  // posición de cada pestaña: al volver sigues donde estabas
+  const positions = useRef<Partial<Record<Tab, number>>>({})
 
   const goTab = (next: Tab) => {
     if (next === tab) {
       // como en iOS: tocar la pestaña activa sube arriba y, si ya lo estás,
       // vuelve a la pantalla raíz de la sección
-      if (window.scrollY > 4) window.scrollTo({ top: 0, behavior: 'smooth' })
-      else setRootKey((k) => k + 1)
+      if (scrollPos() > 4) scrollToTop(true)
+      else {
+        if (tab === 'entreno') setProgramId(null)
+        setRootKey((k) => k + 1)
+      }
       return
     }
+    positions.current[tab] = scrollPos()
     const i = TABS.findIndex((t) => t.id === tab)
     const j = TABS.findIndex((t) => t.id === next)
     setDir(j > i ? 1 : -1)
     setTab(next)
   }
 
-  useEffect(() => {
-    window.scrollTo(0, 0)
+  useLayoutEffect(() => {
+    scroller()?.scrollTo(0, positions.current[tab] ?? 0)
   }, [tab])
+
+  useLayoutEffect(() => {
+    positions.current = {}
+  }, [rootKey])
 
   // ---- deslizar horizontal para cambiar de pestaña; desde el borde, volver ----
   const swipe = useRef<{ x: number; y: number; t: number } | null>(null)
@@ -169,11 +271,14 @@ export default function App() {
       openSettings: () => setSettingsOpen(true),
       name: data.profile.nombre,
       photo: data.profile.foto,
+      sexo: data.profile.sexo,
       setBack: (fn: (() => void) | null) => {
         backRef.current = fn
-      }
+      },
+      openCoach: (open?: CoachOpen) => setCoach(open ?? {}),
+      startRest
     }),
-    [data.profile.nombre, data.profile.foto]
+    [data.profile.nombre, data.profile.foto, data.profile.sexo, startRest]
   )
 
   const timerActive = timer.endsAt !== null || timer.pausedRemaining !== null
@@ -183,20 +288,34 @@ export default function App() {
   return (
     <ChromeContext.Provider value={chrome}>
       <div className={`app ${showAccessory ? 'has-accessory' : ''}`}>
-        <main
-          className={`content ${dir === 1 ? 'slide-next' : dir === -1 ? 'slide-prev' : ''}`}
-          key={`${tab}-${rootKey}`}
-          onTouchStart={onTouchStart}
-          onTouchEnd={onTouchEnd}
-        >
-          {tab === 'entreno' && <WorkoutView data={data} update={update} />}
-          {tab === 'timer' && (
-            <TimerView update={update} timer={timer} setTimer={setTimer} />
-          )}
-          {tab === 'progreso' && <ProgressView data={data} update={update} />}
-          {tab === 'musculos' && <MusclesView data={data} />}
-          {tab === 'historial' && <HistoryView data={data} update={update} />}
-        </main>
+        <div id="scroller" className="scroller">
+          <main
+            className={`content ${dir === 1 ? 'slide-next' : dir === -1 ? 'slide-prev' : ''}`}
+            key={`${tab}-${rootKey}`}
+            onTouchStart={onTouchStart}
+            onTouchEnd={onTouchEnd}
+          >
+            {tab === 'entreno' && (
+              <WorkoutView
+                data={data}
+                update={update}
+                programId={programId}
+                setProgramId={setProgramId}
+              />
+            )}
+            {tab === 'timer' && (
+              <TimerView data={data} update={update} timer={timer} setTimer={setTimer} />
+            )}
+            {tab === 'progreso' && <ProgressView data={data} update={update} />}
+            {tab === 'musculos' && <MusclesView data={data} />}
+            {tab === 'historial' && (
+              <HistoryView data={data} update={update} onStarted={() => {
+                  positions.current.entreno = 0
+                  goTab('entreno')
+                }} />
+            )}
+          </main>
+        </div>
 
         {showAccessory && (
           <TimerAccessory
@@ -236,7 +355,29 @@ export default function App() {
         {askProfile && (
           <ProfileSheet data={data} update={update} onClose={() => setAskProfile(false)} />
         )}
+        {coach && (
+          <CoachSheet
+            data={data}
+            update={update}
+            open={coach}
+            onClose={() => setCoach(null)}
+            onOpenProgram={(id) => {
+              setCoach(null)
+              setProgramId(id)
+              positions.current.entreno = 0
+              setTab('entreno')
+              scrollToTop()
+            }}
+            onStarted={() => {
+              setCoach(null)
+              positions.current.entreno = 0
+              setTab('entreno')
+              scrollToTop()
+            }}
+          />
+        )}
       </div>
+      <DialogHost />
     </ChromeContext.Provider>
   )
 }

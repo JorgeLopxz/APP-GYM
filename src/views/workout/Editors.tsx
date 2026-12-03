@@ -21,7 +21,10 @@ import type { AppData, ExerciseDef, Program, Routine, RoutineItem, SetEntry, Upd
 import { brandRelevant, getRoutineItems, logLabel } from '../../lib/exercise'
 import { getExercise, lastLogAny } from '../../lib/stats'
 import { uid } from '../../lib/storage'
-import { EmptyState, NumberField, Row, Section, Sheet } from '../../components/ui'
+import { EmptyState, NumberField, PopupSelect, Row, Section, Sheet } from '../../components/ui'
+import { confirmDialog } from '../../components/dialogs'
+import { MuscleThumb } from '../../components/MuscleThumb'
+import { REST_OPTIONS } from './rest'
 import { BrandPickerSheet } from './BrandPicker'
 import { ExerciseInfoSheet } from './ExerciseInfoSheet'
 import { ExercisePickerSheet } from './ExercisePicker'
@@ -207,17 +210,33 @@ export function RoutineEditor(props: {
     onClose()
   }
 
-  const discard = () => {
+  const canClose = () => {
     const dirty =
       name !== (routine?.name ?? '') || JSON.stringify(items) !== JSON.stringify(initialItems)
-    if (dirty && !confirm('¿Descartar los cambios sin guardar?')) return
-    onClose()
+    return !dirty || askDiscard()
+  }
+  const discard = async () => {
+    if (await canClose()) onClose()
   }
 
-  const remove = () => {
+  const remove = async () => {
     if (!routine) return
-    if (!confirm(`¿Eliminar el día ${routine.name}? Tus entrenos pasados no se borran.`)) return
-    update((d) => ({ ...d, routines: d.routines.filter((r) => r.id !== routine.id) }))
+    const ok = await confirmDialog({
+      title: `¿Eliminar el día ${routine.name}?`,
+      message: 'Tus entrenos pasados no se borran.',
+      confirm: 'Eliminar',
+      destructive: true
+    })
+    if (!ok) return
+    update((d) => ({
+      ...d,
+      routines: d.routines.filter((r) => r.id !== routine.id),
+      programs: d.programs.map((p) =>
+        p.dayIds.includes(routine.id)
+          ? { ...p, dayIds: p.dayIds.filter((id) => id !== routine.id) }
+          : p
+      )
+    }))
     onClose()
   }
 
@@ -227,11 +246,12 @@ export function RoutineEditor(props: {
 
   return (
     <Sheet
-      onClose={discard}
+      onClose={onClose}
+      beforeClose={canClose}
       title={routine ? 'Editar día' : 'Nuevo día'}
       size="large"
       leading={
-        <button type="button" className="btn btn-plain" onClick={discard}>
+        <button type="button" className="btn btn-plain" onClick={() => void discard()}>
           Cancelar
         </button>
       }
@@ -270,8 +290,10 @@ export function RoutineEditor(props: {
         ) : (
           <div ref={reorder.listRef} className={`group ${reorder.dragging !== null ? 'is-reordering' : ''}`}>
             {items.map((item, idx) => {
+              // sin ficha (ejercicio borrado) también se pinta: si faltara la
+              // fila, reordenar movería el ejercicio equivocado
               const def = getExercise(data, item.exerciseId)
-              if (!def) return null
+              const label = def?.name ?? 'Ejercicio eliminado'
               const open = expanded === idx
               const sets = item.targetSets?.length ?? 0
               const summary = [
@@ -290,7 +312,7 @@ export function RoutineEditor(props: {
                         setExpanded(null)
                         setItems((prev) => prev.filter((_, i) => i !== idx))
                       }}
-                      aria-label={`Quitar ${def.name}`}
+                      aria-label={`Quitar ${label}`}
                     >
                       <CircleMinus size={24} fill="currentColor" color="var(--cell)" strokeWidth={2.4} />
                     </button>
@@ -300,20 +322,25 @@ export function RoutineEditor(props: {
                       onClick={() => setExpanded(open ? null : idx)}
                       aria-expanded={open}
                     >
-                      <span className="row-title">{def.name}</span>
-                      <span className="row-sub">{summary || 'Toca para configurar'}</span>
+                      {def && <MuscleThumb def={def} variant={item.variant} />}
+                      <span className="edit-text">
+                        <span className="row-title">{label}</span>
+                        <span className="row-sub">
+                          {def ? summary || 'Toca para configurar' : 'Puedes quitarlo'}
+                        </span>
+                      </span>
                     </button>
                     <button
                       type="button"
                       className="edit-grip"
-                      aria-label={`Reordenar ${def.name} (flechas arriba y abajo)`}
+                      aria-label={`Reordenar ${label} (flechas arriba y abajo)`}
                       {...reorder.gripProps(idx)}
                     >
                       <GripVertical size={20} strokeWidth={2.2} />
                     </button>
                   </div>
 
-                  {open && (
+                  {open && def && (
                     <div className="edit-panel">
                       {def.variants.length > 0 && (
                         <div className="edit-field">
@@ -374,6 +401,17 @@ export function RoutineEditor(props: {
                           onChange={(targetSets) => patchItem(idx, { targetSets })}
                         />
                       </div>
+                      {data.settings.autoRest === true && (
+                        <div className="edit-field">
+                          <span className="edit-label">Descanso entre series</span>
+                          <PopupSelect
+                            ariaLabel={`Descanso de ${def.name}`}
+                            value={String(item.restSec ?? 0)}
+                            options={REST_OPTIONS}
+                            onChange={(v) => patchItem(idx, { restSec: Number(v) || undefined })}
+                          />
+                        </div>
+                      )}
                       <button type="button" className="inline-btn" onClick={() => setInfoFor(def.id)}>
                         <Info size={16} strokeWidth={2.4} />
                         <span>Ficha y técnica</span>
@@ -393,7 +431,7 @@ export function RoutineEditor(props: {
 
       {routine && (
         <Section>
-          <Row title="Eliminar día" destructive className="is-center" onClick={remove} />
+          <Row title="Eliminar día" destructive className="is-center" onClick={() => void remove()} />
         </Section>
       )}
 
@@ -424,6 +462,15 @@ export function RoutineEditor(props: {
     </Sheet>
   )
 }
+
+const askDiscard = () =>
+  confirmDialog({
+    title: '¿Descartar los cambios?',
+    message: 'Lo que has tocado no se ha guardado.',
+    confirm: 'Descartar',
+    cancel: 'Seguir',
+    destructive: true
+  })
 
 /** Series objetivo (peso × reps) de un ejercicio dentro del día. */
 function TargetSetsEditor(props: {
@@ -528,9 +575,24 @@ export function ProgramEditor(props: {
     onClose()
   }
 
-  const removeProgram = () => {
+  const canClose = () => {
+    const dirty =
+      name !== (program?.name ?? '') || dayIds.join() !== (program?.dayIds ?? []).join()
+    return !dirty || askDiscard()
+  }
+  const discard = async () => {
+    if (await canClose()) onClose()
+  }
+
+  const removeProgram = async () => {
     if (!program) return
-    if (!confirm(`¿Eliminar la rutina semanal «${program.name}»? Sus días y tus entrenos no se borran.`)) return
+    const ok = await confirmDialog({
+      title: `¿Eliminar «${program.name}»?`,
+      message: 'Sus días y tus entrenos no se borran.',
+      confirm: 'Eliminar',
+      destructive: true
+    })
+    if (!ok) return
     update((d) => ({ ...d, programs: d.programs.filter((p) => p.id !== program.id) }))
     onClose()
   }
@@ -538,10 +600,11 @@ export function ProgramEditor(props: {
   return (
     <Sheet
       onClose={onClose}
+      beforeClose={canClose}
       title={program ? 'Editar rutina' : 'Nueva rutina'}
       size="large"
       leading={
-        <button type="button" className="btn btn-plain" onClick={onClose}>
+        <button type="button" className="btn btn-plain" onClick={() => void discard()}>
           Cancelar
         </button>
       }
@@ -593,9 +656,11 @@ export function ProgramEditor(props: {
                       <CircleMinus size={24} fill="currentColor" color="var(--cell)" strokeWidth={2.4} />
                     </button>
                     <button type="button" className="edit-main" onClick={() => setEditingDay(r)}>
-                      <span className="row-title">{r.name}</span>
-                      <span className="row-sub">
-                        {n} {n === 1 ? 'ejercicio' : 'ejercicios'}
+                      <span className="edit-text">
+                        <span className="row-title">{r.name}</span>
+                        <span className="row-sub">
+                          {n} {n === 1 ? 'ejercicio' : 'ejercicios'}
+                        </span>
                       </span>
                     </button>
                     <button
@@ -643,7 +708,7 @@ export function ProgramEditor(props: {
 
       {program && (
         <Section>
-          <Row title="Eliminar rutina semanal" destructive className="is-center" onClick={removeProgram} />
+          <Row title="Eliminar rutina semanal" destructive className="is-center" onClick={() => void removeProgram()} />
         </Section>
       )}
 

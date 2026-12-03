@@ -3,8 +3,6 @@ import type {
   ExerciseDef,
   ExerciseLog,
   MuscleId,
-  Program,
-  Routine,
   Session,
   SetEntry
 } from '../types'
@@ -14,13 +12,41 @@ import { musclesFor } from './exercise'
 /** 1RM estimado (fórmula de Epley). Para comparar series con distintas reps. */
 export function e1rm(weight: number, reps: number): number {
   if (weight <= 0 || reps <= 0) return 0
+  if (reps === 1) return weight // una repetición YA es el 1RM
   return weight * (1 + reps / 30)
 }
 
-/** Kilos "base" de una serie: el peso corporal en ejercicios como dominadas. */
-export function exerciseBase(data: AppData, def: ExerciseDef | undefined): number {
+/** Series que cuentan: el calentamiento no suma volumen, récords ni músculos. */
+export function isWorking(set: SetEntry): boolean {
+  return set.tag !== 'calentamiento'
+}
+
+export function workingSets(sets: SetEntry[]): SetEntry[] {
+  return sets.every(isWorking) ? sets : sets.filter(isWorking)
+}
+
+/** Peso corporal que tenías en esa fecha (el último registro hasta entonces). */
+export function bodyweightAt(profile: AppData['profile'], iso: string): number | null {
+  const log = profile.pesoLog
+  if (log.length === 0) return null
+  const day = todayKey(new Date(iso))
+  let found: number | null = null
+  for (const e of log) if (e.date <= day) found = e.kg
+  // antes del primer registro: el más antiguo es la mejor aproximación
+  return found ?? log[0].kg
+}
+
+/**
+ * Kilos "base" de una serie: el peso corporal en ejercicios como dominadas.
+ * Con fecha usa el peso de ese día, para no reescribir el pasado al cambiar.
+ */
+export function exerciseBase(
+  data: AppData,
+  def: ExerciseDef | undefined,
+  date?: string
+): number {
   if (!def?.bodyweight) return 0
-  return currentBodyweight(data.profile) ?? 0
+  return (date ? bodyweightAt(data.profile, date) : currentBodyweight(data.profile)) ?? 0
 }
 
 export function setVolume(set: SetEntry, base = 0): number {
@@ -32,17 +58,39 @@ export function setVolume(set: SetEntry, base = 0): number {
 }
 
 export function logVolume(log: ExerciseLog, base = 0): number {
-  return log.sets.reduce((acc, set) => acc + setVolume(set, base), 0)
+  return workingSets(log.sets).reduce((acc, set) => acc + setVolume(set, base), 0)
 }
 
 export function sessionSetCount(session: Session): number {
   return session.exercises.reduce((acc, log) => acc + log.sets.length, 0)
 }
 
+// Se piden muchas veces por pantalla (una por tarjeta de ejercicio): se
+// calculan una sola vez por versión inmutable de los datos.
+const finishedCache = new WeakMap<Session[], Session[]>()
+
+/** Entrenos terminados, del más antiguo al más reciente. No mutar. */
 export function finishedSessions(data: AppData): Session[] {
-  return data.sessions
-    .filter((s) => s.finished)
-    .sort((a, b) => a.date.localeCompare(b.date))
+  let list = finishedCache.get(data.sessions)
+  if (!list) {
+    list = data.sessions
+      .filter((s) => s.finished)
+      .sort((a, b) => a.date.localeCompare(b.date))
+    finishedCache.set(data.sessions, list)
+  }
+  return list
+}
+
+const indexCache = new WeakMap<ExerciseDef[], Map<string, ExerciseDef>>()
+
+/** Ejercicios por id. */
+export function exerciseIndex(data: AppData): Map<string, ExerciseDef> {
+  let map = indexCache.get(data.exercises)
+  if (!map) {
+    map = new Map(data.exercises.map((e) => [e.id, e]))
+    indexCache.set(data.exercises, map)
+  }
+  return map
 }
 
 /** Compara variante o marca tratando "sin valor" como cadena vacía. */
@@ -173,14 +221,15 @@ export function exerciseSeries(
   variant: string | undefined,
   brand?: string
 ): ExercisePoint[] {
-  const base = exerciseBase(data, getExercise(data, exerciseId))
+  const def = getExercise(data, exerciseId)
   const points: ExercisePoint[] = []
   for (const session of finishedSessions(data)) {
+    const base = exerciseBase(data, def, session.date)
     const logs = session.exercises.filter(
       (l) =>
         l.exerciseId === exerciseId && passes(variant, l.variant) && passes(brand, l.brand)
     )
-    const sets = logs.flatMap((l) => l.sets)
+    const sets = logs.flatMap((l) => workingSets(l.sets))
     if (sets.length === 0) continue
     points.push({
       date: session.date,
@@ -210,15 +259,16 @@ export function bestSets(
   variant: string | undefined,
   brand?: string
 ): { byWeight: BestSet | null; byReps: BestSet | null; byE1rm: BestSet | null } {
-  const base = exerciseBase(data, getExercise(data, exerciseId))
+  const def = getExercise(data, exerciseId)
   let byWeight: BestSet | null = null
   let byReps: BestSet | null = null
   let byE1rm: BestSet | null = null
   for (const session of finishedSessions(data)) {
+    const base = exerciseBase(data, def, session.date)
     for (const log of session.exercises) {
       if (log.exerciseId !== exerciseId) continue
       if (!passes(variant, log.variant) || !passes(brand, log.brand)) continue
-      for (const set of log.sets) {
+      for (const set of workingSets(log.sets)) {
         const w = set.weight + base
         const rm = e1rm(w, set.reps)
         if (!byWeight || w > byWeight.weight || (w === byWeight.weight && set.reps > byWeight.reps)) {
@@ -259,7 +309,7 @@ export function prsBefore(
     for (const log of session.exercises) {
       if (log.exerciseId !== exerciseId) continue
       if (!same(log.variant, variant) || !same(log.brand, brand)) continue
-      for (const set of log.sets) {
+      for (const set of workingSets(log.sets)) {
         prs.maxWeight = Math.max(prs.maxWeight, set.weight)
         prs.maxE1rm = Math.max(prs.maxE1rm, e1rm(set.weight, set.reps))
         prs.maxReps = Math.max(prs.maxReps, set.reps)
@@ -267,50 +317,6 @@ export function prsBefore(
     }
   }
   return prs
-}
-
-// ---------------------------------------------------------------------------
-// Qué toca hoy: el día siguiente al último entrenado de su programa
-// ---------------------------------------------------------------------------
-
-export function nextUp(
-  data: AppData
-): {
-  program: Program
-  routine: Routine
-  lastDone: string | null
-  /** El último entreno de la rutina, que es por lo que toca este día */
-  after: { name: string; date: string } | null
-} | null {
-  const exists = (id: string) => data.routines.some((r) => r.id === id)
-  const programs = data.programs.filter((p) => p.dayIds.some(exists))
-  if (programs.length === 0) return null
-
-  const finished = finishedSessions(data)
-  const last = [...finished].reverse().find((s) => programs.some((p) => p.dayIds.includes(s.routineId)))
-
-  let program = programs[0]
-  let nextId = program.dayIds.find(exists)!
-  if (last) {
-    program = programs.find((p) => p.dayIds.includes(last.routineId))!
-    const order = program.dayIds
-    const idx = order.indexOf(last.routineId)
-    for (let k = 1; k <= order.length; k++) {
-      const candidate = order[(idx + k) % order.length]
-      if (exists(candidate)) {
-        nextId = candidate
-        break
-      }
-    }
-  }
-  const routine = data.routines.find((r) => r.id === nextId)!
-  const doneOnes = finished.filter((s) => s.routineId === routine.id)
-  return {
-    program,
-    routine,
-    lastDone: doneOnes.length > 0 ? doneOnes[doneOnes.length - 1].date : null,
-    after: last ? { name: last.routineName, date: last.date } : null
-  }
 }
 
 // ---------------------------------------------------------------------------
@@ -350,7 +356,7 @@ export function muscleWeek(data: AppData, offset: number): MuscleWeek {
   const end = new Date(start)
   end.setDate(end.getDate() + 7)
   const result: MuscleWeek = { sets: {}, sources: {}, sessionCount: 0 }
-  const defs = new Map(data.exercises.map((e) => [e.id, e]))
+  const defs = exerciseIndex(data)
 
   for (const session of finishedSessions(data)) {
     const d = new Date(session.date)
@@ -358,7 +364,8 @@ export function muscleWeek(data: AppData, offset: number): MuscleWeek {
     result.sessionCount++
     for (const log of session.exercises) {
       const def = defs.get(log.exerciseId)
-      if (!def || log.sets.length === 0) continue
+      const count = workingSets(log.sets).length
+      if (!def || count === 0) continue
       const add = (muscle: MuscleId, amount: number) => {
         result.sets[muscle] = (result.sets[muscle] ?? 0) + amount
         const map = result.sources[muscle] ?? new Map<string, number>()
@@ -366,8 +373,8 @@ export function muscleWeek(data: AppData, offset: number): MuscleWeek {
         result.sources[muscle] = map
       }
       const muscles = musclesFor(def, log.variant)
-      for (const m of muscles.primary) add(m, log.sets.length)
-      for (const m of muscles.secondary) add(m, log.sets.length * 0.5)
+      for (const m of muscles.primary) add(m, count)
+      for (const m of muscles.secondary) add(m, count * 0.5)
     }
   }
   return result
@@ -429,6 +436,7 @@ export function fmtSet(set: SetEntry, bodyweight?: boolean): string {
   }
   if (set.tag === 'negativas' && set.negReps) return `${base} +${set.negReps} neg`
   if (set.tag === 'fallo') return `${base} (fallo)`
+  if (set.tag === 'calentamiento') return `${base} (cal.)`
   return base
 }
 
@@ -473,5 +481,166 @@ export function creatineStreak(taken: string[]): number {
 }
 
 export function getExercise(data: AppData, id: string): ExerciseDef | undefined {
-  return data.exercises.find((e) => e.id === id)
+  return exerciseIndex(data).get(id)
+}
+
+// ---------------------------------------------------------------------------
+// Resumen: semanas, rachas y récords a lo largo del tiempo
+// ---------------------------------------------------------------------------
+
+export interface WeekSummary {
+  offset: number
+  start: Date
+  sessions: Session[]
+  sets: number
+  /** lunes..domingo: ¿entrenaste? */
+  days: boolean[]
+}
+
+function sessionsInWeek(data: AppData, offset: number): Session[] {
+  const start = weekStart(offset)
+  const end = new Date(start)
+  end.setDate(end.getDate() + 7)
+  return finishedSessions(data).filter((s) => {
+    const d = new Date(s.date)
+    return d >= start && d < end
+  })
+}
+
+export function weekSummary(data: AppData, offset: number): WeekSummary {
+  const sessions = sessionsInWeek(data, offset)
+  const days = Array.from({ length: 7 }, () => false)
+  let sets = 0
+  for (const s of sessions) {
+    days[(new Date(s.date).getDay() + 6) % 7] = true
+    sets += s.exercises.reduce((acc, l) => acc + workingSets(l.sets).length, 0)
+  }
+  return { offset, start: weekStart(offset), sessions, sets, days }
+}
+
+/** Objetivo semanal: el que pongas o los días de la rutina que sigues. */
+export function weeklyGoal(data: AppData): number {
+  if (data.settings.weeklyGoal) return data.settings.weeklyGoal
+  const list = finishedSessions(data)
+  let program = data.programs[0]
+  for (let i = list.length - 1; i >= 0; i--) {
+    const found = data.programs.find((p) => p.dayIds.includes(list[i].routineId))
+    if (found) {
+      program = found
+      break
+    }
+  }
+  return Math.max(1, Math.min(7, program?.dayIds.length || 3))
+}
+
+/**
+ * Semanas seguidas cumpliendo el objetivo. La semana en curso suma si ya está
+ * cumplida, pero no rompe la racha mientras no acabe.
+ */
+export function weekStreak(data: AppData, goal = weeklyGoal(data)): number {
+  const perWeek = new Map<number, number>()
+  const monday = weekStart(0).getTime()
+  for (const s of finishedSessions(data)) {
+    const d = new Date(s.date)
+    const midnight = new Date(d.getFullYear(), d.getMonth(), d.getDate()).getTime()
+    // redondeo por día para que el cambio de hora no mueva de semana un entreno
+    const offset = Math.floor(Math.round((midnight - monday) / 86400000) / 7)
+    perWeek.set(offset, (perWeek.get(offset) ?? 0) + 1)
+  }
+  let streak = (perWeek.get(0) ?? 0) >= goal ? 1 : 0
+  for (let o = -1; (perWeek.get(o) ?? 0) >= goal; o--) streak++
+  return streak
+}
+
+export interface PREvent {
+  date: string
+  sessionId: string
+  exerciseId: string
+  variant?: string
+  brand?: string
+  kind: 'weight' | 'e1rm' | 'reps'
+  value: number
+  before: number
+}
+
+const prCache = new WeakMap<Session[], PREvent[]>()
+
+/**
+ * Récords batidos en orden cronológico, por ejercicio · variante · marca. La
+ * primera vez no es récord: no hay con qué comparar.
+ */
+export function prEvents(data: AppData): PREvent[] {
+  const cached = prCache.get(data.sessions)
+  if (cached) return cached
+  const best = new Map<string, PRs>()
+  const out: PREvent[] = []
+  for (const session of finishedSessions(data)) {
+    for (const log of session.exercises) {
+      const def = getExercise(data, log.exerciseId)
+      const sets = workingSets(log.sets)
+      if (!def || sets.length === 0) continue
+      const key = [log.exerciseId, log.variant ?? '', log.brand ?? ''].join('|')
+      const prev = best.get(key)
+      const now = bestOf(sets)
+      const pr = prev ? comparePR(prev, now, !!def.bodyweight) : null
+      if (pr) {
+        out.push({
+          date: session.date,
+          sessionId: session.id,
+          exerciseId: log.exerciseId,
+          variant: log.variant,
+          brand: log.brand,
+          ...pr
+        })
+      }
+      best.set(key, {
+        maxWeight: Math.max(prev?.maxWeight ?? 0, now.maxWeight),
+        maxE1rm: Math.max(prev?.maxE1rm ?? 0, now.maxE1rm),
+        maxReps: Math.max(prev?.maxReps ?? 0, now.maxReps)
+      })
+    }
+  }
+  prCache.set(data.sessions, out)
+  return out
+}
+
+export function bestOf(sets: SetEntry[]): PRs {
+  return {
+    maxWeight: Math.max(0, ...sets.map((s) => s.weight)),
+    maxE1rm: Math.max(0, ...sets.map((s) => e1rm(s.weight, s.reps))),
+    maxReps: Math.max(0, ...sets.map((s) => s.reps))
+  }
+}
+
+/** ¿Las series de hoy baten lo anterior? El récord más relevante, o null. */
+export function comparePR(
+  before: PRs,
+  now: PRs,
+  bodyweight: boolean
+): Pick<PREvent, 'kind' | 'value' | 'before'> | null {
+  if (bodyweight) {
+    // sin historial no hay récord; el lastre manda sobre las repeticiones
+    if (before.maxReps === 0) return null
+    if (now.maxWeight > before.maxWeight) {
+      return { kind: 'weight', value: now.maxWeight, before: before.maxWeight }
+    }
+    if (now.maxReps > before.maxReps) {
+      return { kind: 'reps', value: now.maxReps, before: before.maxReps }
+    }
+    return null
+  }
+  if (before.maxWeight > 0 && now.maxWeight > before.maxWeight) {
+    return { kind: 'weight', value: now.maxWeight, before: before.maxWeight }
+  }
+  if (before.maxE1rm > 0 && now.maxE1rm > before.maxE1rm + 0.01) {
+    return { kind: 'e1rm', value: now.maxE1rm, before: before.maxE1rm }
+  }
+  return null
+}
+
+/** "80 kg", "12 reps", "+5 kg" (lastre)… */
+export function fmtPR(kind: PREvent['kind'], value: number, bodyweight?: boolean): string {
+  if (kind === 'reps') return `${value} reps`
+  const kg = fmtWeight(Math.round(value * 10) / 10)
+  return `${bodyweight && kind === 'weight' ? '+' : ''}${kg} kg`
 }

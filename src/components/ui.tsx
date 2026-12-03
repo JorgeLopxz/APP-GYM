@@ -7,12 +7,14 @@ import {
   useState,
   type CSSProperties,
   type KeyboardEvent as RKeyboardEvent,
+  type MutableRefObject,
   type PointerEvent as RPointerEvent,
   type ReactNode
 } from 'react'
 import { createPortal } from 'react-dom'
 import { Check, ChevronRight, ChevronsUpDown, Minus, Plus, Search, X } from 'lucide-react'
 import { fmtWeight } from '../lib/stats'
+import { scroller, scrollPos } from '../lib/scroll'
 
 const IOS_EASE = 'cubic-bezier(0.32, 0.72, 0, 1)'
 
@@ -116,6 +118,12 @@ interface SheetProps {
   size?: 'large' | 'auto'
   /** false = no se cierra con arrastre, fondo ni Escape (p. ej. generando) */
   dismissable?: boolean
+  /** Se pregunta antes de cerrar con un gesto; false = la hoja vuelve a su sitio */
+  beforeClose?: () => boolean | Promise<boolean>
+  /** Zona fija bajo el contenido (p. ej. el campo del chat) */
+  footer?: ReactNode
+  /** Contenedor que se desplaza */
+  scrollRef?: MutableRefObject<HTMLDivElement | null>
   className?: string
 }
 
@@ -133,12 +141,17 @@ function SheetImpl(props: SheetProps) {
     children,
     size = 'auto',
     dismissable = true,
+    beforeClose,
+    footer,
+    scrollRef,
     className = ''
   } = props
+  const beforeCloseRef = useRef(beforeClose)
+  beforeCloseRef.current = beforeClose
   const rootRef = useRef<HTMLDivElement>(null)
   const sheetRef = useRef<HTMLDivElement>(null)
   const scrimRef = useRef<HTMLDivElement>(null)
-  const bodyRef = useRef<HTMLDivElement>(null)
+  const bodyRef = useRef<HTMLDivElement | null>(null)
   const closing = useRef(false)
   const offset = useRef(0)
   const onCloseRef = useRef(onClose)
@@ -162,9 +175,14 @@ function SheetImpl(props: SheetProps) {
   }, [])
 
   const close = useCallback(
-    (velocity = 0) => {
+    async (velocity = 0) => {
       if (closing.current) return
       closing.current = true
+      if (beforeCloseRef.current && !(await beforeCloseRef.current())) {
+        closing.current = false
+        apply(0, 420)
+        return
+      }
       const sheet = sheetRef.current
       if (!sheet || reducedMotion()) {
         onCloseRef.current()
@@ -200,7 +218,7 @@ function SheetImpl(props: SheetProps) {
     const h = sheetRef.current?.offsetHeight ?? 600
     // proyección del impulso (deceleración 0,99): a dónde "iría" la hoja
     const projected = offset.current + (velocity / 1000) * (0.99 / 0.01)
-    if (offset.current > 0 && (projected > h * 0.45 || velocity > 1100)) close(velocity)
+    if (offset.current > 0 && (projected > h * 0.45 || velocity > 1100)) void close(velocity)
     else apply(0, 420)
   }
 
@@ -294,7 +312,7 @@ function SheetImpl(props: SheetProps) {
       if (e.key !== 'Escape' || !dismissRef.current) return
       // solo la hoja de arriba del todo
       const roots = document.querySelectorAll('.sheet-root:not(.sheet-ghost)')
-      if (roots[roots.length - 1] === rootRef.current) close()
+      if (roots[roots.length - 1] === rootRef.current) void close()
     }
     document.addEventListener('keydown', onKey)
     return () => document.removeEventListener('keydown', onKey)
@@ -339,7 +357,7 @@ function SheetImpl(props: SheetProps) {
       <div
         ref={scrimRef}
         className="sheet-scrim"
-        onClick={() => dismissRef.current && close()}
+        onClick={() => dismissRef.current && void close()}
         aria-hidden="true"
       />
       <div
@@ -372,7 +390,7 @@ function SheetImpl(props: SheetProps) {
                 <button
                   type="button"
                   className="glass-btn"
-                  onClick={() => close()}
+                  onClick={() => void close()}
                   aria-label="Cerrar"
                   disabled={!dismissable}
                 >
@@ -382,9 +400,16 @@ function SheetImpl(props: SheetProps) {
             </div>
           </div>
         </div>
-        <div ref={bodyRef} className="sheet-body">
+        <div
+          ref={(el) => {
+            bodyRef.current = el
+            if (scrollRef) scrollRef.current = el
+          }}
+          className="sheet-body"
+        >
           {children}
         </div>
+        {footer && <div className="sheet-footer">{footer}</div>}
       </div>
     </div>,
     document.body
@@ -416,17 +441,18 @@ export function PageHeader(props: {
       raf = 0
       const navBottom = navRef.current?.getBoundingClientRect().bottom ?? 60
       const titleBottom = titleRef.current?.getBoundingClientRect().bottom ?? 999
-      const next = { scrolled: window.scrollY > 2, compact: titleBottom <= navBottom + 2 }
+      const next = { scrolled: scrollPos() > 2, compact: titleBottom <= navBottom + 2 }
       setState((s) => (s.scrolled === next.scrolled && s.compact === next.compact ? s : next))
     }
     const onScroll = () => {
       if (!raf) raf = requestAnimationFrame(check)
     }
     check()
-    window.addEventListener('scroll', onScroll, { passive: true })
+    const box = scroller()
+    box?.addEventListener('scroll', onScroll, { passive: true })
     window.addEventListener('resize', onScroll)
     return () => {
-      window.removeEventListener('scroll', onScroll)
+      box?.removeEventListener('scroll', onScroll)
       window.removeEventListener('resize', onScroll)
       if (raf) cancelAnimationFrame(raf)
     }
@@ -492,6 +518,8 @@ export type Tone = 'tint' | 'green' | 'red' | 'gray' | 'indigo'
 export function Row(props: {
   icon?: ReactNode
   tone?: Tone
+  /** Miniatura a la izquierda (en lugar del icono) */
+  thumb?: ReactNode
   title: ReactNode
   subtitle?: ReactNode
   detail?: ReactNode
@@ -507,6 +535,7 @@ export function Row(props: {
   const {
     icon,
     tone = 'tint',
+    thumb,
     title,
     subtitle,
     detail,
@@ -521,6 +550,7 @@ export function Row(props: {
   } = props
   const content = (
     <>
+      {thumb}
       {icon && (
         <span className={`row-icon tone-${tone}`} aria-hidden="true">
           {icon}
@@ -538,6 +568,7 @@ export function Row(props: {
   const cls = [
     'row',
     icon ? 'has-icon' : '',
+    thumb ? 'has-thumb' : '',
     onClick ? 'is-button' : '',
     destructive ? 'is-destructive' : '',
     tint ? 'is-tint' : '',
@@ -694,13 +725,16 @@ export function Menu(props: {
   useEffect(() => {
     if (!rect) return
     const onKey = (e: KeyboardEvent) => e.key === 'Escape' && close()
-    const onScroll = () => close()
+    // en captura: el scroll ocurre en contenedores internos y no burbujea
+    const onScroll = (e: Event) => {
+      if (!menuRef.current?.contains(e.target as Node)) close()
+    }
     document.addEventListener('keydown', onKey)
-    window.addEventListener('scroll', onScroll, { passive: true })
+    document.addEventListener('scroll', onScroll, { passive: true, capture: true })
     menuRef.current?.querySelector<HTMLElement>('[role="menuitem"]')?.focus({ preventScroll: true })
     return () => {
       document.removeEventListener('keydown', onKey)
-      window.removeEventListener('scroll', onScroll)
+      document.removeEventListener('scroll', onScroll, { capture: true })
     }
   }, [rect])
 
@@ -872,6 +906,8 @@ export function LineChart(props: {
   const { points, unit = '', emptyText = 'Sin datos todavía.' } = props
   const [selected, setSelected] = useState<number | null>(null)
   const svgRef = useRef<SVGSVGElement>(null)
+  // único por gráfica: con dos en pantalla, un id repetido pinta la equivocada
+  const areaId = useId()
   const signature = points.map((p) => p.value).join(',')
 
   useEffect(() => setSelected(null), [signature])
@@ -942,7 +978,7 @@ export function LineChart(props: {
         }}
       >
         <defs>
-          <linearGradient id="chartArea" x1="0" y1="0" x2="0" y2="1">
+          <linearGradient id={areaId} x1="0" y1="0" x2="0" y2="1">
             <stop offset="0" stopColor="currentColor" stopOpacity="0.22" />
             <stop offset="1" stopColor="currentColor" stopOpacity="0" />
           </linearGradient>
@@ -955,7 +991,7 @@ export function LineChart(props: {
             </text>
           </g>
         ))}
-        {area && <path d={area} fill="url(#chartArea)" />}
+        {area && <path d={area} fill={`url(#${areaId})`} />}
         {points.length > 1 && (
           <path key={signature} d={line} className="chart-line" pathLength={1} />
         )}

@@ -10,6 +10,7 @@ import {
   matchesQuery
 } from '../../lib/exercise'
 import { EmptyState, Row, SearchField, Section, Sheet } from '../../components/ui'
+import { MuscleThumb } from '../../components/MuscleThumb'
 import { ExerciseInfoSheet } from './ExerciseInfoSheet'
 import { ExerciseCreator } from './ExerciseCreator'
 
@@ -34,10 +35,12 @@ export function ExercisePickerSheet(props: {
   title?: string
   multi?: boolean
   counts?: Record<string, number>
+  /** Primero, los que trabajan lo mismo que este (máquina ocupada) */
+  similarTo?: ExerciseDef
   onPick: (def: ExerciseDef) => void
   onClose: () => void
 }) {
-  const { data, update, title = 'Añadir ejercicio', multi, counts, onPick, onClose } = props
+  const { data, update, title = 'Añadir ejercicio', multi, counts, similarTo, onPick, onClose } = props
   const [query, setQuery] = useState('')
   const [region, setRegion] = useState<Region | 'all'>('all')
   const [equipment, setEquipment] = useState<Equipment | 'all'>('all')
@@ -56,6 +59,28 @@ export function ExercisePickerSheet(props: {
       ),
     [data.exercises, query, region, equipment]
   )
+  const similar = useMemo(() => {
+    if (!similarTo) return []
+    const score = (e: ExerciseDef) =>
+      similarTo.primary.filter((m) => e.primary.includes(m)).length * 2 +
+      similarTo.secondary.filter((m) => e.secondary.includes(m)).length * 0.5 +
+      (exerciseSpecs(e).mechanic === exerciseSpecs(similarTo).mechanic ? 1 : 0)
+    return data.exercises
+      .filter(
+        (e) =>
+          e.id !== similarTo.id &&
+          e.primary.some((m) => similarTo.primary.includes(m)) &&
+          matchesQuery(e, query) &&
+          (region === 'all' || exerciseRegion(e) === region) &&
+          (equipment === 'all' || matchesEquipment(e, equipment))
+      )
+      .sort((a, b) => score(b) - score(a))
+      .slice(0, 8)
+  }, [data.exercises, similarTo, query, region, equipment])
+  const sections: [string, ExerciseDef[]][] = [
+    ...(similar.length > 0 ? [['Trabajan lo mismo', similar] as [string, ExerciseDef[]]] : []),
+    ...groups
+  ]
   const infoDef = infoFor ? data.exercises.find((e) => e.id === infoFor) : undefined
 
   return (
@@ -120,7 +145,7 @@ export function ExercisePickerSheet(props: {
         </EmptyState>
       )}
 
-      {groups.map(([reg, list]) => (
+      {sections.map(([reg, list]) => (
         <Section key={reg} title={`${reg} · ${list.length}`}>
           {list.map((ex) => {
             const n = counts?.[ex.id] ?? 0
@@ -131,6 +156,7 @@ export function ExercisePickerSheet(props: {
             return (
               <div key={ex.id} className="row pick-row">
                 <button type="button" className="pick-main" onClick={() => onPick(ex)}>
+                  <MuscleThumb def={ex} />
                   <span className="row-text">
                     <span className="row-title">{ex.name}</span>
                     <span className="row-sub">

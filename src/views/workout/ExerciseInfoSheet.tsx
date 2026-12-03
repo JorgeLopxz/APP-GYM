@@ -6,6 +6,8 @@ import { effectiveEquipment, exerciseSpecs, logLabel, musclesFor } from '../../l
 import { fmtDate, fmtSet } from '../../lib/stats'
 import { youtubeId, youtubeSearchUrl } from '../../lib/youtube'
 import { Row, Section, Sheet } from '../../components/ui'
+import { alertDialog } from '../../components/dialogs'
+import { BodyThumb, heatOf } from '../../components/MuscleThumb'
 
 /** Ficha de un ejercicio: vídeo corto de técnica, especificaciones, claves e historial. */
 export function ExerciseInfoSheet(props: {
@@ -44,7 +46,7 @@ export function ExerciseInfoSheet(props: {
   const saveVideo = () => {
     const url = videoInput.trim()
     if (url && !youtubeId(url)) {
-      alert('Eso no parece un enlace de YouTube válido.')
+      void alertDialog('Enlace no válido', 'Pega el enlace de un vídeo de YouTube.')
       return
     }
     update((d) => ({
@@ -100,7 +102,10 @@ export function ExerciseInfoSheet(props: {
         </Section>
       )}
 
-      <Section title="Músculos" bare footer="En color, los principales; en gris, los que ayudan.">
+      <Section title="Músculos" bare footer="En rojo intenso, los principales; más claro, los que ayudan.">
+        <div className="group muscle-hero">
+          <BodyThumb heat={heatOf([{ def, variant, sets: 1 }])} />
+        </div>
         <div className="chips">
           {muscles.primary.map((m) => (
             <span key={m} className="chip is-soft">

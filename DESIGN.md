@@ -294,7 +294,7 @@ An achromatic system field with one warm iron tint and two semantic system colou
 
 ### Tertiary
 - **Destructive Red** (`red`, dark `red-dark`): destructive labels and actions only (delete rows, menu items marked destructive, remove handles). `red-icon` fills a destructive settings icon tile.
-- **Heat Scale** (`heat-base` to `heat-mid` to `heat-hot`): the muscle map fill and its legend bar, interpolated with a 0.65 power curve so a few sets already register. Nowhere else.
+- **Heat Scale** (`heat-base` to `heat-mid` to `heat-hot`): the muscle map fill and its legend bar, interpolated with a 0.65 power curve so a few sets already register. Also in the muscle thumbnails, which are the same map cropped small. Nowhere else.
 - **Settings Icon Tiles** (`gray-icon`, `indigo-icon`): the square icon tiles in grouped settings rows, following iOS Settings. They label a row; they never mark state.
 
 ### Neutral
@@ -407,7 +407,7 @@ Tactile and native: everything scales down on press instead of changing colour.
 - **Tab bar (phone):** a floating glass capsule, max 440px, 62px tall, 8px above the safe area, five equal tabs with 24px Lucide icons over 10px/600 labels. The active tab is `tint-text` with a sliding `fill-3` capsule indicator (0.5s iOS curve); a bottom gradient of `bg` at 88% keeps content legible behind it.
 - **Tab bar (≥768px):** moves to the top centre as a 44px capsule of icon-plus-label tabs; active tab gets a `fill-3` background.
 - **Nav bar:** transparent at rest; once scrolled a blurred `bg` gradient fades in and the compact 17px/600 title slides up while the large title scrolls away. Avatar button (36px grey gradient circle, top right) opens Settings.
-- **Rest accessory:** a 54px glass capsule docked 16px above the tab bar while resting: a 38px progress ring (`tint` counting, `green` done), Rounded tabular time, pause and close circle buttons. Enters with a 24px rise and 0.96 scale.
+- **Rest accessory:** a 54px glass capsule docked 16px above the tab bar while resting: a 38px progress ring (`tint` counting, `green` done), Rounded tabular time, +15, pause and close circle buttons, on `glass-strong` because it carries figures over content. Slides up from behind the tab bar.
 
 ### Sheets
 The signature interaction. Bottom sheets at 32px top corners over a `scrim`, with a 36 by 5px `fill` grabber and a three-column bar (leading action, 17px/600 centred title, trailing action). The header is a drag handle: the sheet follows the finger, projects the release velocity, and dismisses past 45% of its height or above 1100px/s, otherwise it springs back; close duration is derived from velocity, clamped 200 to 360ms. Inside, `--bg` and `--cell` are remapped to the sheet surfaces, the body stacks sections at 24px, and a sticky bottom CTA sits on a gradient of the sheet background. At ≥768px sheets become centred cards that pop in (40px rise, 0.97 scale).
@@ -424,6 +424,18 @@ A cell-coloured block with a Rounded 34px readout, unit and date above an SVG li
 ### Muscle Map
 Front and back figures on a `bodymap-bg` cell: muscles filled on the heat ramp with `body-seam` strokes (grey seams in light so a white figure reads on a white cell), non-muscle parts in `body-neutral`, the selected region stroked 5px in `label`. Legend bar and per-muscle 6px bars use the same ramp.
 
+### Muscle Thumbnails
+The app's imagery: the body map cropped to the working region, in a 48px square at 14px corners (60px on routine days, 40px in editors) on `fill-4`. Primary muscles at 0.8 heat, secondary at 0.22, the face that works more. `BodyThumb` shows both full figures side by side for whole sessions and programs. Never decorated with icons or badges.
+
+### Coach Chat
+A large sheet with a composer in a fixed footer: a 24px-corner `cell` capsule with a 40px `tint` send circle that becomes stop while answering. User bubbles are `tint`, coach bubbles `cell`, 20px corners with one 6px corner pointing to the speaker. Replies stream in as text. A proposal is a grouped cell (kicker, title, meta, expandable days with thumbnails, one primary action); suggested replies are outlined chips aligned to the user's side.
+
+### Bars and Activity
+Weekly bars: single series in `label-3` at 55%, the selected one in `tint`, 4px rounded tops, value in a readout above, read by tap, drag or arrow keys. Activity: 18 weeks of 3px-corner squares in four steps of `tint` over `cell`.
+
+### Alerts and Toasts
+Alerts are centred 30px-corner sheets with two capsule buttons; destructive confirms use `red`. Toasts are a glass capsule above the tab bar (above the rest accessory when present, below the bar when a sheet is open), with one optional action such as undo.
+
 ## Do's and Don'ts
 
 ### Do:
@@ -437,7 +449,8 @@ Front and back figures on a `bodymap-bg` cell: muscles filled on the heat ramp w
 
 ### Don't:
 - **Don't** colour trends: improvements and declines stay `label` and `label-2`, never green or red.
-- **Don't** use red for anything but destructive actions, or the heat ramp outside the muscle map.
+- **Don't** use red for anything but destructive actions, or the heat ramp outside the muscle map and its thumbnails.
+- **Don't** animate opacity on an ancestor of glass: it cancels the blur. Move it with transform instead.
 - **Don't** put glass or backdrop blur on content (cells, cards, charts); it belongs to chrome and transient overlays.
 - **Don't** introduce a second accent hue, a neon-on-black gym dashboard look, or a grid of identical cards.
 - **Don't** load a display typeface or letter-spaced uppercase labels; type is the system stack at Dynamic Type sizes.
