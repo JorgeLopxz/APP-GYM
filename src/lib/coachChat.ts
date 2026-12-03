@@ -6,6 +6,7 @@ import {
   coachCatalog,
   coachContext,
   daysAsked,
+  isWholeReply,
   parseCoachReply,
   partialReply,
   wantsRoutine,
@@ -48,6 +49,8 @@ const KEEP = 40
 /** Mensajes anteriores que se mandan de contexto */
 const HISTORY = 16
 const TIMEOUT = 60000
+/** Pausas antes de cada reintento: Google se satura a ratos y suele ser breve */
+const RETRY_AFTER = [900, 2500]
 
 function load(): ChatMessage[] {
   try {
@@ -132,35 +135,73 @@ async function readStream(res: Response, onText: (raw: string) => void): Promise
   return raw + decoder.decode()
 }
 
+function pause(ms: number, signal: AbortSignal): Promise<void> {
+  return new Promise((resolve) => {
+    const timer = setTimeout(resolve, ms)
+    signal.addEventListener('abort', () => {
+      clearTimeout(timer)
+      resolve()
+    })
+  })
+}
+
+/** Pide la respuesta y, si el servidor falla o llega cortada, reintenta solo. */
 async function ask(
   data: AppData,
   programId: string | undefined,
   signal: AbortSignal
 ): Promise<Omit<ChatMessage, 'id' | 'role'>> {
-  const res = await fetch(`${PUSH_SERVER}/coach`, {
+  let salvaged = ''
+  for (let attempt = 0; ; attempt++) {
+    const last = attempt >= RETRY_AFTER.length
+    const res = await request(data, programId, signal, attempt)
+    if (res.status === 404) return legacy(data)
+    if (res.status === 429) {
+      throw new CoachError('Has llegado al límite de mensajes por ahora. Prueba en un rato.')
+    }
+    if (res.ok) {
+      const raw = await readStream(res, (text) => {
+        set({ streaming: partialReply(text), building: /"proposal"\s*:\s*\{/.test(text) })
+      })
+      if (isWholeReply(raw)) {
+        const reply = parseCoachReply(raw, data)
+        if (reply.reply || reply.proposal) {
+          return { text: reply.reply, suggestions: reply.suggestions, proposal: reply.proposal }
+        }
+      }
+      const partial = parseCoachReply(raw, data).reply
+      if (partial.length > salvaged.length) salvaged = partial
+    } else if (res.status < 500) {
+      throw new CoachError('El entrenador no responde ahora mismo. Prueba en un momento.')
+    }
+    if (last) break
+    await pause(RETRY_AFTER[attempt], signal)
+    // parada por ti durante la espera: se conserva lo escrito
+    signal.throwIfAborted()
+    set({ streaming: '', building: false })
+  }
+  // media respuesta vale si al menos dice algo
+  if (salvaged.length > 40) return { text: salvaged }
+  throw new CoachError('El entrenador está saturado ahora mismo. Prueba en un momento.')
+}
+
+function request(
+  data: AppData,
+  programId: string | undefined,
+  signal: AbortSignal,
+  attempt: number
+): Promise<Response> {
+  return fetch(`${PUSH_SERVER}/coach`, {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
     signal,
     body: JSON.stringify({
+      attempt,
       messages: history(),
       context: coachContext(data, { share: data.settings.coachShare !== false, programId }),
       catalog: coachCatalog(data)
     })
   })
-  if (res.status === 404) return legacy(data)
-  if (res.status === 429) {
-    throw new CoachError('Has llegado al límite de mensajes por ahora. Prueba en un rato.')
-  }
-  if (!res.ok) throw new CoachError('El entrenador no responde ahora mismo. Prueba en un momento.')
-
-  const raw = await readStream(res, (text) => {
-    set({ streaming: partialReply(text), building: /"proposal"\s*:\s*\{/.test(text) })
-  })
-  const reply = parseCoachReply(raw, data)
-  if (!reply.reply && !reply.proposal) {
-    throw new CoachError('La respuesta ha llegado a medias. Prueba otra vez.')
-  }
-  return { text: reply.reply, suggestions: reply.suggestions, proposal: reply.proposal }
 }
 
 /** Servidor sin `/coach` todavía: se aprovecha el generador de rutinas. */

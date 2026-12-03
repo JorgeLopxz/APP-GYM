@@ -406,6 +406,9 @@ function coachTurns(messages) {
   return turns
 }
 
+/** Modelos gratuitos, por orden de preferencia: si uno está saturado, el siguiente. */
+const COACH_MODELS = ['gemini-2.5-flash', 'gemini-flash-latest', 'gemini-flash-lite-latest']
+
 function askGemini(env, key, model, payload) {
   const base = env.GEMINI_BASE || 'https://generativelanguage.googleapis.com'
   return fetch(`${base}/v1beta/models/${model}:streamGenerateContent?alt=sse`, {
@@ -424,6 +427,10 @@ function geminiText() {
     if (!raw.startsWith('data:')) return
     try {
       const data = JSON.parse(raw.slice(5))
+      const end = data?.candidates?.[0]?.finishReason
+      if (data?.error || data?.promptFeedback?.blockReason || (end && end !== 'STOP')) {
+        console.warn('gemini corta', end, data?.error?.code, data?.promptFeedback?.blockReason)
+      }
       for (const part of data?.candidates?.[0]?.content?.parts ?? []) {
         if (part.text && !part.thought) controller.enqueue(encoder.encode(part.text))
       }
@@ -476,16 +483,29 @@ async function coach(body, env, headers) {
   }
 
   try {
-    const model = env.GEMINI_MODEL || 'gemini-2.5-flash'
-    let res = await askGemini(env, key, model, {
-      ...payload,
-      // piensa un poco antes de montar una rutina, sin eternizarse
-      generationConfig: { ...payload.generationConfig, thinkingConfig: { thinkingBudget: 1024 } }
-    })
-    // modelo retirado, saturado o que no acepta esa opción: se prueba el respaldo
-    if (!res.ok && res.status !== 403) {
-      await res.body?.cancel()
-      res = await askGemini(env, key, 'gemini-flash-latest', payload)
+    const models = env.GEMINI_MODEL ? [env.GEMINI_MODEL, ...COACH_MODELS] : COACH_MODELS
+    // la app reintenta si la respuesta llegó cortada: se empieza por otro modelo
+    const skip = Number.isInteger(body.attempt) ? Math.max(0, body.attempt) % models.length : 0
+    const order = [...models.slice(skip), ...models.slice(0, skip)]
+    let res
+    for (const [i, model] of order.entries()) {
+      if (i > 0) await new Promise((r) => setTimeout(r, 400 * i))
+      res = await askGemini(
+        env,
+        key,
+        model,
+        model === COACH_MODELS[0]
+          ? {
+              ...payload,
+              // piensa un poco antes de montar una rutina, sin eternizarse
+              generationConfig: { ...payload.generationConfig, thinkingConfig: { thinkingBudget: 1024 } }
+            }
+          : payload
+      )
+      // clave rechazada: con otro modelo pasaría lo mismo
+      if (res.ok || res.status === 401 || res.status === 403) break
+      console.warn('gemini', model, res.status)
+      if (i < order.length - 1) await res.body?.cancel()
     }
     if (!res.ok || !res.body) {
       const status = res.status === 429 ? 429 : 502

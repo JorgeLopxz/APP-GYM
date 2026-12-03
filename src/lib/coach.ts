@@ -232,11 +232,26 @@ export function partialReply(raw: string): string {
   return last >= 0xd800 && last <= 0xdbff ? out.slice(0, -1) : out
 }
 
-export function parseCoachReply(raw: string, data: AppData): CoachReply {
-  const text = raw
+/** Quita el bloque de código en el que a veces viene envuelta. */
+function unfence(raw: string): string {
+  return raw
     .trim()
     .replace(/^```(?:json)?\s*/i, '')
     .replace(/\s*```$/, '')
+}
+
+/** Si la respuesta llegó entera. Gemini saturado puede cortarla a mitad. */
+export function isWholeReply(raw: string): boolean {
+  try {
+    const parsed = JSON.parse(unfence(raw)) as { reply?: unknown } | null
+    return typeof parsed?.reply === 'string'
+  } catch {
+    return false
+  }
+}
+
+export function parseCoachReply(raw: string, data: AppData): CoachReply {
+  const text = unfence(raw)
   let parsed: { reply?: unknown; suggestions?: unknown; proposal?: unknown } | null = null
   try {
     parsed = JSON.parse(text)
